@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.16)
+project(MeshReady VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+function(meshready_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+  endif()
+endfunction()
+
+add_library(meshready_core STATIC
+  src/halfedge_mesh.cpp
+  src/io.cpp
+  src/stl_io.cpp
+  src/ply_io.cpp
+  src/repair.cpp
+  src/report.cpp
+)
+target_include_directories(meshready_core
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+meshready_warnings(meshready_core)
+
+add_executable(meshready apps/meshready.cpp)
+target_link_libraries(meshready PRIVATE meshready_core)
+meshready_warnings(meshready)
+
+enable_testing()
+
+function(meshready_test name source)
+  add_executable(${name} ${source})
+  target_link_libraries(${name} PRIVATE meshready_core)
+  target_compile_definitions(${name} PRIVATE "MESHREADY_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+  meshready_warnings(${name})
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+meshready_test(test_topology tests/test_topology.cpp)
+meshready_test(test_io tests/test_io.cpp)
+
+add_test(
+  NAME cli_tetrahedron
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_out.stl
+          --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_report.json)
+set_tests_properties(cli_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION "vertices: 4")
+
+add_test(
+  NAME cli_two_triangles
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_out.ply
+          --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_report.json)
+set_tests_properties(cli_two_triangles PROPERTIES PASS_REGULAR_EXPRESSION "components: 2")
+
+add_test(
+  NAME cli_nonmanifold_fan
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/fan_out.stl)
+set_tests_properties(cli_nonmanifold_fan PROPERTIES PASS_REGULAR_EXPRESSION "non_manifold_edges: 1")
+
+add_test(
+  NAME cli_ascii_flag
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_ascii.stl
+          --ascii)
+set_tests_properties(cli_ascii_flag PROPERTIES PASS_REGULAR_EXPRESSION "output_format: stl_ascii")

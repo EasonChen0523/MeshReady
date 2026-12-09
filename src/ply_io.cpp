@@ -1,0 +1,590 @@
+#include "mesh_io_internal.hpp"
+
+#include "byte_io.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace meshready {
+namespace {
+
+enum class ScalarKind { Int, Float, Double };
+
+struct Property {
+    std::string name;
+    bool list = false;
+    int count_width = 0;
+    bool count_signed = false;
+    int value_width = 0;
+    ScalarKind value_kind = ScalarKind::Int;
+    bool value_signed = true;
+};
+
+struct Element {
+    std::string name;
+    int count = 0;
+    std::vector<Property> properties;
+};
+
+enum class PlyEncoding { Missing, Ascii, BinaryLittleEndian };
+
+struct Header {
+    PlyEncoding encoding = PlyEncoding::Missing;
+    std::vector<Element> elements;
+    std::size_t data_offset = 0;
+};
+
+[[noreturn]] void ply_error(const std::string& message) {
+    throw std::runtime_error("PLY: " + message);
+}
+
+std::vector<std::string> split_ws(const std::string& line) {
+    std::istringstream in(line);
+    std::vector<std::string> tokens;
+    std::string word;
+    while (in >> word) {
+        tokens.push_back(std::move(word));
+    }
+    return tokens;
+}
+
+void set_scalar(Property& property, const std::string& type, bool is_count) {
+    int width = 0;
+    ScalarKind kind = ScalarKind::Int;
+    bool is_signed = true;
+    if (type == "char" || type == "int8") {
+        width = 1;
+    } else if (type == "uchar" || type == "uint8") {
+        width = 1;
+        is_signed = false;
+    } else if (type == "short" || type == "int16") {
+        width = 2;
+    } else if (type == "ushort" || type == "uint16") {
+        width = 2;
+        is_signed = false;
+    } else if (type == "int" || type == "int32") {
+        width = 4;
+    } else if (type == "uint" || type == "uint32") {
+        width = 4;
+        is_signed = false;
+    } else if (type == "float" || type == "float32") {
+        width = 4;
+        kind = ScalarKind::Float;
+    } else if (type == "double" || type == "float64") {
+        width = 8;
+        kind = ScalarKind::Double;
+    } else {
+        ply_error("unsupported property type '" + type + "'");
+    }
+    if (is_count) {
+        if (kind != ScalarKind::Int) {
+            ply_error("list count type must be an integer");
+        }
+        property.count_width = width;
+        property.count_signed = is_signed;
+        return;
+    }
+    property.value_width = width;
+    property.value_kind = kind;
+    property.value_signed = is_signed;
+}
+
+Header parse_header(const std::vector<unsigned char>& data) {
+    std::size_t cursor = 0;
+    if (data.size() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf) {
+        cursor = 3;
+    }
+    Header header;
+    bool saw_ply = false;
+    int current = -1;
+    bool done = false;
+    while (cursor < data.size()) {
+        std::size_t end = cursor;
+        while (end < data.size() && data[end] != '\n') {
+            ++end;
+        }
+        std::string line(reinterpret_cast<const char*>(data.data() + cursor), end - cursor);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        cursor = end < data.size() ? end + 1 : end;
+        const std::vector<std::string> tokens = split_ws(line);
+        if (tokens.empty() || tokens[0] == "comment" || tokens[0] == "obj_info") {
+            continue;
+        }
+        if (!saw_ply) {
+            if (tokens[0] != "ply") {
+                ply_error("expected 'ply' header");
+            }
+            saw_ply = true;
+            continue;
+        }
+        if (tokens[0] == "format") {
+            if (tokens.size() < 2) {
+                ply_error("missing format");
+            }
+            if (tokens[1] == "ascii") {
+                header.encoding = PlyEncoding::Ascii;
+            } else if (tokens[1] == "binary_little_endian") {
+                header.encoding = PlyEncoding::BinaryLittleEndian;
+            } else if (tokens[1] == "binary_big_endian") {
+                ply_error("binary_big_endian is not supported");
+            } else {
+                ply_error("unknown format '" + tokens[1] + "'");
+            }
+            continue;
+        }
+        if (tokens[0] == "element") {
+            if (tokens.size() != 3) {
+                ply_error("malformed element line");
+            }
+            long long count = 0;
+            try {
+                std::size_t used = 0;
+                count = std::stoll(tokens[2], &used, 10);
+                if (used != tokens[2].size()) {
+                    throw std::runtime_error("bad");
+                }
+            } catch (const std::runtime_error&) {
+                ply_error("invalid element count '" + tokens[2] + "'");
+            } catch (const std::exception&) {
+                ply_error("invalid element count '" + tokens[2] + "'");
+            }
+            if (count < 0 || count > static_cast<long long>(std::numeric_limits<int>::max())) {
+                ply_error("element count is out of range");
+            }
+            Element element;
+            element.name = tokens[1];
+            element.count = static_cast<int>(count);
+            header.elements.push_back(std::move(element));
+            current = static_cast<int>(header.elements.size()) - 1;
+            continue;
+        }
+        if (tokens[0] == "property") {
+            if (current < 0) {
+                ply_error("property line before element");
+            }
+            Property property;
+            if (tokens.size() >= 2 && tokens[1] == "list") {
+                if (tokens.size() != 5) {
+                    ply_error("malformed list property");
+                }
+                property.list = true;
+                property.name = tokens[4];
+                set_scalar(property, tokens[2], true);
+                set_scalar(property, tokens[3], false);
+            } else {
+                if (tokens.size() != 3) {
+                    ply_error("malformed property");
+                }
+                property.name = tokens[2];
+                set_scalar(property, tokens[1], false);
+            }
+            header.elements[static_cast<std::size_t>(current)].properties.push_back(
+                std::move(property));
+            continue;
+        }
+        if (tokens[0] == "end_header") {
+            header.data_offset = cursor;
+            done = true;
+            break;
+        }
+        ply_error("unexpected header line '" + tokens[0] + "'");
+    }
+    if (!saw_ply || !done) {
+        ply_error("missing end_header");
+    }
+    if (header.encoding == PlyEncoding::Missing) {
+        ply_error("missing format");
+    }
+    return header;
+}
+
+const Element& require_vertex_and_face(const Header& header, const Element*& face_out) {
+    const Element* vertex = nullptr;
+    const Element* face = nullptr;
+    for (const Element& element : header.elements) {
+        if (element.name == "vertex") {
+            if (vertex != nullptr) {
+                ply_error("duplicate vertex element");
+            }
+            if (face != nullptr) {
+                ply_error("vertex element must come before face");
+            }
+            vertex = &element;
+        } else if (element.name == "face") {
+            if (face != nullptr) {
+                ply_error("duplicate face element");
+            }
+            face = &element;
+        } else {
+            ply_error("unsupported element '" + element.name + "'");
+        }
+    }
+    if (vertex == nullptr || face == nullptr) {
+        ply_error("file must contain vertex and face elements");
+    }
+    for (const Property& property : vertex->properties) {
+        if (property.list) {
+            ply_error("list properties on vertices are not supported");
+        }
+    }
+    bool has_x = false;
+    bool has_y = false;
+    bool has_z = false;
+    for (const Property& property : vertex->properties) {
+        has_x = has_x || property.name == "x";
+        has_y = has_y || property.name == "y";
+        has_z = has_z || property.name == "z";
+    }
+    if (!has_x || !has_y || !has_z) {
+        ply_error("vertex element must have x, y, and z properties");
+    }
+    face_out = face;
+    return *vertex;
+}
+
+int vertex_index_property(const Element& face) {
+    int named = -1;
+    int lists = 0;
+    int only_list = -1;
+    for (int index = 0; index < static_cast<int>(face.properties.size()); ++index) {
+        const Property& property = face.properties[static_cast<std::size_t>(index)];
+        if (!property.list) {
+            continue;
+        }
+        ++lists;
+        only_list = index;
+        if (property.name == "vertex_indices" || property.name == "vertex_index") {
+            named = index;
+        }
+    }
+    if (named >= 0) {
+        return named;
+    }
+    if (lists == 1) {
+        return only_list;
+    }
+    ply_error("face element has no vertex index list");
+}
+
+std::string read_token(std::istream& in, const std::string& what) {
+    std::string token;
+    in >> token;
+    if (!in) {
+        ply_error("ASCII file ended while reading " + what);
+    }
+    return token;
+}
+
+double read_ascii_double(std::istream& in, const std::string& what) {
+    const std::string token = read_token(in, what);
+    try {
+        std::size_t used = 0;
+        const double value = std::stod(token, &used);
+        if (used != token.size() || !std::isfinite(value)) {
+            ply_error("invalid number '" + token + "' for " + what);
+        }
+        return value;
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception&) {
+        ply_error("invalid number '" + token + "' for " + what);
+    }
+}
+
+long long read_ascii_int(std::istream& in, const std::string& what) {
+    const std::string token = read_token(in, what);
+    try {
+        std::size_t used = 0;
+        const long long value = std::stoll(token, &used, 10);
+        if (used != token.size()) {
+            ply_error("invalid integer '" + token + "' for " + what);
+        }
+        return value;
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception&) {
+        ply_error("invalid integer '" + token + "' for " + what);
+    }
+}
+
+void check_face_index(long long index, int vertex_count, int face_index) {
+    if (index < 0 || index >= static_cast<long long>(vertex_count)) {
+        ply_error("face " + std::to_string(face_index) + " references out-of-range vertex " +
+                  std::to_string(index));
+    }
+}
+
+ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned char>& data) {
+    const Element* face = nullptr;
+    const Element& vertex = require_vertex_and_face(header, face);
+    const int index_property = vertex_index_property(*face);
+    std::string body(reinterpret_cast<const char*>(data.data() + header.data_offset),
+                     data.size() - header.data_offset);
+    std::istringstream in(body);
+
+    ImportedSoup imported;
+    imported.format = MeshFormat::PlyAscii;
+    imported.soup.vertices.reserve(static_cast<std::size_t>(vertex.count));
+    for (int index = 0; index < vertex.count; ++index) {
+        Vec3 position;
+        bool got_x = false;
+        bool got_y = false;
+        bool got_z = false;
+        for (const Property& property : vertex.properties) {
+            const std::string what = "vertex " + std::to_string(index);
+            if (property.name == "x") {
+                position.x = read_ascii_double(in, what);
+                got_x = true;
+            } else if (property.name == "y") {
+                position.y = read_ascii_double(in, what);
+                got_y = true;
+            } else if (property.name == "z") {
+                position.z = read_ascii_double(in, what);
+                got_z = true;
+            } else {
+                (void)read_token(in, what);
+            }
+        }
+        if (!got_x || !got_y || !got_z) {
+            ply_error("vertex is missing x, y, or z");
+        }
+        imported.soup.vertices.push_back(position);
+    }
+
+    imported.soup.faces.reserve(static_cast<std::size_t>(face->count));
+    for (int face_index = 0; face_index < face->count; ++face_index) {
+        std::array<int, 3> triangle{{0, 0, 0}};
+        for (int property_index = 0; property_index < static_cast<int>(face->properties.size());
+             ++property_index) {
+            const Property& property = face->properties[static_cast<std::size_t>(property_index)];
+            const std::string what = "face " + std::to_string(face_index);
+            if (!property.list) {
+                (void)read_token(in, what);
+                continue;
+            }
+            const long long count = read_ascii_int(in, what + " list count");
+            if (count < 0 || count > 1000000) {
+                ply_error("face vertex list is too long");
+            }
+            if (property_index == index_property) {
+                if (count != 3) {
+                    ply_error("only triangle faces are supported (face " +
+                              std::to_string(face_index) + " has " + std::to_string(count) +
+                              " vertices)");
+                }
+                for (int corner = 0; corner < 3; ++corner) {
+                    const long long index = read_ascii_int(in, what);
+                    check_face_index(index, vertex.count, face_index);
+                    triangle[static_cast<std::size_t>(corner)] = static_cast<int>(index);
+                }
+            } else {
+                for (long long skip = 0; skip < count; ++skip) {
+                    (void)read_token(in, what);
+                }
+            }
+        }
+        imported.soup.faces.push_back(triangle);
+    }
+    return imported;
+}
+
+class Cursor {
+public:
+    Cursor(const std::vector<unsigned char>& data, std::size_t position)
+        : data_(data), position_(position) {}
+
+    const unsigned char* take(std::size_t count) {
+        if (position_ > data_.size() || count > data_.size() - position_) {
+            ply_error("binary file is truncated");
+        }
+        const unsigned char* pointer = data_.data() + position_;
+        position_ += count;
+        return pointer;
+    }
+
+private:
+    const std::vector<unsigned char>& data_;
+    std::size_t position_;
+};
+
+std::int64_t read_le_int(const unsigned char* bytes, int width, bool is_signed) {
+    std::uint64_t bits = 0;
+    for (int index = 0; index < width; ++index) {
+        bits |= static_cast<std::uint64_t>(bytes[index]) << (8 * index);
+    }
+    if (!is_signed) {
+        return static_cast<std::int64_t>(bits);
+    }
+    const int bit_count = width * 8;
+    const std::uint64_t sign = 1ULL << (bit_count - 1);
+    if ((bits & sign) != 0) {
+        bits |= ~((1ULL << bit_count) - 1ULL);
+    }
+    return static_cast<std::int64_t>(bits);
+}
+
+double read_binary_scalar(Cursor& cursor, const Property& property) {
+    const unsigned char* bytes = cursor.take(static_cast<std::size_t>(property.value_width));
+    if (property.value_kind == ScalarKind::Float) {
+        return static_cast<double>(byteio::read_f32_le(bytes));
+    }
+    if (property.value_kind == ScalarKind::Double) {
+        return byteio::read_f64_le(bytes);
+    }
+    return static_cast<double>(read_le_int(bytes, property.value_width, property.value_signed));
+}
+
+ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned char>& data) {
+    const Element* face = nullptr;
+    const Element& vertex = require_vertex_and_face(header, face);
+    const int index_property = vertex_index_property(*face);
+    Cursor cursor(data, header.data_offset);
+
+    ImportedSoup imported;
+    imported.format = MeshFormat::PlyBinaryLittleEndian;
+    imported.soup.vertices.reserve(static_cast<std::size_t>(vertex.count));
+    for (int index = 0; index < vertex.count; ++index) {
+        Vec3 position;
+        bool got_x = false;
+        bool got_y = false;
+        bool got_z = false;
+        for (const Property& property : vertex.properties) {
+            const double value = read_binary_scalar(cursor, property);
+            if (property.name == "x") {
+                position.x = value;
+                got_x = true;
+            } else if (property.name == "y") {
+                position.y = value;
+                got_y = true;
+            } else if (property.name == "z") {
+                position.z = value;
+                got_z = true;
+            }
+        }
+        if (!got_x || !got_y || !got_z) {
+            ply_error("vertex is missing x, y, or z");
+        }
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
+            ply_error("non-finite vertex coordinate");
+        }
+        imported.soup.vertices.push_back(position);
+    }
+
+    const Property& index_list = face->properties[static_cast<std::size_t>(index_property)];
+    if (index_list.value_kind != ScalarKind::Int) {
+        ply_error("face vertex indices must be an integer type");
+    }
+
+    imported.soup.faces.reserve(static_cast<std::size_t>(face->count));
+    for (int face_index = 0; face_index < face->count; ++face_index) {
+        std::array<int, 3> triangle{{0, 0, 0}};
+        for (int property_index = 0; property_index < static_cast<int>(face->properties.size());
+             ++property_index) {
+            const Property& property = face->properties[static_cast<std::size_t>(property_index)];
+            if (!property.list) {
+                (void)cursor.take(static_cast<std::size_t>(property.value_width));
+                continue;
+            }
+            const unsigned char* count_bytes =
+                cursor.take(static_cast<std::size_t>(property.count_width));
+            const std::int64_t count =
+                read_le_int(count_bytes, property.count_width, property.count_signed);
+            if (count < 0 || count > 1000000) {
+                ply_error("face vertex list is too long");
+            }
+            if (property_index == index_property) {
+                if (count != 3) {
+                    ply_error("only triangle faces are supported (face " +
+                              std::to_string(face_index) + " has " + std::to_string(count) +
+                              " vertices)");
+                }
+                for (int corner = 0; corner < 3; ++corner) {
+                    const unsigned char* bytes =
+                        cursor.take(static_cast<std::size_t>(property.value_width));
+                    const std::int64_t index =
+                        read_le_int(bytes, property.value_width, property.value_signed);
+                    check_face_index(index, vertex.count, face_index);
+                    triangle[static_cast<std::size_t>(corner)] = static_cast<int>(index);
+                }
+            } else {
+                for (std::int64_t skip = 0; skip < count; ++skip) {
+                    (void)cursor.take(static_cast<std::size_t>(property.value_width));
+                }
+            }
+        }
+        imported.soup.faces.push_back(triangle);
+    }
+    return imported;
+}
+
+}  // namespace
+
+ImportedSoup read_ply_bytes(const std::vector<unsigned char>& data, const std::string& path) {
+    if (data.empty()) {
+        throw std::runtime_error("PLY: file is empty: " + path);
+    }
+    const Header header = parse_header(data);
+    if (header.encoding == PlyEncoding::Ascii) {
+        return read_ascii_body(header, data);
+    }
+    return read_binary_body(header, data);
+}
+
+void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+    validate_soup_indices(soup);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        throw std::runtime_error("failed to open " + path + " for writing");
+    }
+    out << "ply\n";
+    out << "format " << (ascii ? "ascii 1.0" : "binary_little_endian 1.0") << "\n";
+    out << "comment written by MeshReady\n";
+    out << "element vertex " << soup.vertices.size() << "\n";
+    if (ascii) {
+        out << "property double x\n";
+        out << "property double y\n";
+        out << "property double z\n";
+    } else {
+        out << "property float x\n";
+        out << "property float y\n";
+        out << "property float z\n";
+    }
+    out << "element face " << soup.faces.size() << "\n";
+    out << "property list uchar int vertex_indices\n";
+    out << "end_header\n";
+    if (ascii) {
+        out << std::setprecision(std::numeric_limits<double>::max_digits10);
+        for (const Vec3& vertex : soup.vertices) {
+            out << vertex.x << ' ' << vertex.y << ' ' << vertex.z << '\n';
+        }
+        for (const std::array<int, 3>& face : soup.faces) {
+            out << "3 " << face[0] << ' ' << face[1] << ' ' << face[2] << '\n';
+        }
+    } else {
+        for (const Vec3& vertex : soup.vertices) {
+            byteio::write_f32_le(out, static_cast<float>(vertex.x));
+            byteio::write_f32_le(out, static_cast<float>(vertex.y));
+            byteio::write_f32_le(out, static_cast<float>(vertex.z));
+        }
+        for (const std::array<int, 3>& face : soup.faces) {
+            const unsigned char count = 3;
+            out.write(reinterpret_cast<const char*>(&count), 1);
+            byteio::write_i32_le(out, face[0]);
+            byteio::write_i32_le(out, face[1]);
+            byteio::write_i32_le(out, face[2]);
+        }
+    }
+    out.flush();
+    byteio::check_stream(out, path);
+}
+
+}  // namespace meshready
