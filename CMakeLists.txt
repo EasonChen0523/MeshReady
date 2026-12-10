@@ -89,3 +89,27 @@ add_test(
   NAME cli_help_fill_holes
   COMMAND meshready --help)
 set_tests_properties(cli_help_fill_holes PROPERTIES PASS_REGULAR_EXPRESSION "--fill-holes")
+
+add_test(
+  NAME cli_help_mark_added
+  COMMAND meshready --help)
+set_tests_properties(cli_help_mark_added PROPERTIES PASS_REGULAR_EXPRESSION "--mark-added")
+
+add_test(
+  NAME cli_mark_added_demo
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/viewer/demo/before.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/demo_marked.ply
+          --fill-holes 8
+          --mark-added
+          --ascii
+          --report ${CMAKE_CURRENT_BINARY_DIR}/demo_marked_report.json)
+set_tests_properties(cli_mark_added_demo PROPERTIES PASS_REGULAR_EXPRESSION "mark_added: 3")
+
+add_test(
+  NAME cli_mark_added_stl_rejected
+  COMMAND ${CMAKE_COMMAND}
+          -DPROG=$<TARGET_FILE:meshready>
+          -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_rejected.stl
+          -P ${CMAKE_SOURCE_DIR}/tests/mark_added_requires_ply.cmake)

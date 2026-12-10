@@ -20,9 +20,16 @@ inline bool operator!=(const Vec3& a, const Vec3& b) { return !(a == b); }
 
 // Indexed triangle soup. STL import duplicates a vertex per corner; PLY import
 // keeps the file's vertex indices. HalfedgeMesh::from_soup welds STL vertices.
+//
+// face_added is a file annotation, not topology. It is empty when the mesh has
+// no per-face `added` property. When set, it has one value per face: 0 means
+// the face was already in the mesh, and any other value (normally 1) means the
+// face was appended by repair. The half-edge mesh does not store these flags;
+// to_soup() leaves the vector empty.
 struct TriangleSoup {
     std::vector<Vec3> vertices;
     std::vector<std::array<int, 3>> faces;
+    std::vector<unsigned char> face_added;
 };
 
 // Topology counts reported by the CLI and the JSON stats report.

@@ -1,0 +1,759 @@
+// STL and PLY parsing for the viewer.
+//
+// STL corners that share an exact position are welded, matching the CLI.
+// PLY indices are kept as stored. An integer per-face property named `added`
+// is returned when the file has one; other extra properties are skipped.
+
+const FLOAT_TOKEN = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
+const INT_TOKEN = /^[-+]?\d+$/;
+
+const SCALAR_TYPES = {
+    char: { size: 1, kind: "int", signed: true },
+    int8: { size: 1, kind: "int", signed: true },
+    uchar: { size: 1, kind: "int", signed: false },
+    uint8: { size: 1, kind: "int", signed: false },
+    short: { size: 2, kind: "int", signed: true },
+    int16: { size: 2, kind: "int", signed: true },
+    ushort: { size: 2, kind: "int", signed: false },
+    uint16: { size: 2, kind: "int", signed: false },
+    int: { size: 4, kind: "int", signed: true },
+    int32: { size: 4, kind: "int", signed: true },
+    uint: { size: 4, kind: "int", signed: false },
+    uint32: { size: 4, kind: "int", signed: false },
+    float: { size: 4, kind: "float", signed: true },
+    float32: { size: 4, kind: "float", signed: true },
+    double: { size: 8, kind: "double", signed: true },
+    float64: { size: 8, kind: "double", signed: true },
+};
+
+function extensionOf(name) {
+    const dot = name.lastIndexOf(".");
+    return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
+}
+
+function asBytes(buffer) {
+    if (buffer instanceof Uint8Array) {
+        return buffer;
+    }
+    return new Uint8Array(buffer);
+}
+
+function plyError(message) {
+    throw new Error(`PLY: ${message}`);
+}
+
+function stlError(message) {
+    throw new Error(`STL: ${message}`);
+}
+
+function finiteCoordinate(value, what) {
+    if (!Number.isFinite(value) || Math.abs(value) > 3.4e38) {
+        throw new Error(`${what} is not a finite coordinate`);
+    }
+    return value;
+}
+
+// +0 and -0 compare equal in the CLI, so they share a weld key.
+function weldKey(x, y, z) {
+    const buffer = new ArrayBuffer(24);
+    const view = new DataView(buffer);
+    view.setFloat64(0, x === 0 ? 0 : x, true);
+    view.setFloat64(8, y === 0 ? 0 : y, true);
+    view.setFloat64(16, z === 0 ? 0 : z, true);
+    let key = "";
+    for (let index = 0; index < 24; index += 1) {
+        key += view.getUint8(index).toString(16).padStart(2, "0");
+    }
+    return key;
+}
+
+function weldTriangles(corners) {
+    const map = new Map();
+    const coords = [];
+    const indices = [];
+    for (let index = 0; index < corners.length; index += 1) {
+        const point = corners[index];
+        const key = weldKey(point.x, point.y, point.z);
+        let vertex = map.get(key);
+        if (vertex === undefined) {
+            vertex = coords.length / 3;
+            map.set(key, vertex);
+            coords.push(point.x, point.y, point.z);
+        }
+        indices.push(vertex);
+    }
+    const positions = new Float32Array(coords);
+    for (let index = 0; index < positions.length; index += 1) {
+        if (!Number.isFinite(positions[index])) {
+            throw new Error("coordinate does not fit in a WebGL buffer");
+        }
+    }
+    return {
+        positions,
+        indices: new Uint32Array(indices),
+    };
+}
+
+function packIndexed(vertices, faces, added) {
+    const coords = [];
+    for (const vertex of vertices) {
+        finiteCoordinate(vertex.x, "vertex");
+        finiteCoordinate(vertex.y, "vertex");
+        finiteCoordinate(vertex.z, "vertex");
+        coords.push(vertex.x, vertex.y, vertex.z);
+    }
+    const positions = new Float32Array(coords);
+    for (let index = 0; index < positions.length; index += 1) {
+        if (!Number.isFinite(positions[index])) {
+            throw new Error("coordinate does not fit in a WebGL buffer");
+        }
+    }
+    return {
+        positions,
+        indices: new Uint32Array(faces),
+        added,
+    };
+}
+
+function looksLikePly(bytes) {
+    let index = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        index = 3;
+    }
+    while (index < bytes.length && bytes[index] <= 32) {
+        index += 1;
+    }
+    return index + 3 <= bytes.length &&
+        bytes[index] === 0x70 && bytes[index + 1] === 0x6c && bytes[index + 2] === 0x79;
+}
+
+export function parseMesh(buffer, filename = "") {
+    const bytes = asBytes(buffer);
+    if (bytes.length === 0) {
+        throw new Error("The file is empty.");
+    }
+    const extension = extensionOf(filename);
+    if (extension === "ply" || (extension !== "stl" && looksLikePly(bytes))) {
+        return parsePly(bytes);
+    }
+    if (extension === "stl" || extension === "") {
+        return parseStl(bytes);
+    }
+    throw new Error("Choose an STL or PLY file.");
+}
+
+function parseHeader(bytes) {
+    let cursor = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        cursor = 3;
+    }
+    const decoder = new TextDecoder("utf-8");
+    let encoding = null;
+    const elements = [];
+    let current = null;
+    let sawPly = false;
+    while (cursor < bytes.length) {
+        let end = cursor;
+        while (end < bytes.length && bytes[end] !== 0x0a) {
+            end += 1;
+        }
+        const line = decoder.decode(bytes.subarray(cursor, end)).replace(/\r$/, "").trim();
+        cursor = end < bytes.length ? end + 1 : end;
+        if (!line) {
+            continue;
+        }
+        const tokens = line.split(/\s+/);
+        if (tokens[0] === "comment" || tokens[0] === "obj_info") {
+            continue;
+        }
+        if (!sawPly) {
+            if (tokens[0] !== "ply") {
+                plyError("expected a ply header");
+            }
+            sawPly = true;
+            continue;
+        }
+        if (tokens[0] === "format") {
+            if (tokens[1] === "ascii") {
+                encoding = "ascii";
+            } else if (tokens[1] === "binary_little_endian") {
+                encoding = "binary";
+            } else if (tokens[1] === "binary_big_endian") {
+                plyError("binary_big_endian is not supported");
+            } else {
+                plyError(`unknown format '${tokens[1] || ""}'`);
+            }
+            continue;
+        }
+        if (tokens[0] === "element") {
+            if (tokens.length !== 3 || !INT_TOKEN.test(tokens[2]) || tokens[2][0] === "-") {
+                plyError("malformed element line");
+            }
+            const count = Number(tokens[2]);
+            if (!Number.isSafeInteger(count)) {
+                plyError("element count is out of range");
+            }
+            current = { name: tokens[1], count, properties: [] };
+            elements.push(current);
+            continue;
+        }
+        if (tokens[0] === "property") {
+            if (!current) {
+                plyError("property line before element");
+            }
+            current.properties.push(parseProperty(tokens));
+            continue;
+        }
+        if (tokens[0] === "end_header") {
+            if (!encoding) {
+                plyError("missing format");
+            }
+            return { encoding, elements, dataOffset: cursor };
+        }
+        plyError(`unexpected header line '${tokens[0]}'`);
+    }
+    plyError("missing end_header");
+}
+
+function parseProperty(tokens) {
+    if (tokens[1] === "list") {
+        if (tokens.length !== 5) {
+            plyError("malformed list property");
+        }
+        const countType = SCALAR_TYPES[tokens[2]];
+        const valueType = SCALAR_TYPES[tokens[3]];
+        if (!countType || countType.kind !== "int" || !valueType) {
+            plyError("unsupported list property type");
+        }
+        return {
+            name: tokens[4],
+            list: true,
+            countType,
+            valueType,
+        };
+    }
+    if (tokens.length !== 3) {
+        plyError("malformed property");
+    }
+    const valueType = SCALAR_TYPES[tokens[1]];
+    if (!valueType) {
+        plyError(`unsupported property type '${tokens[1]}'`);
+    }
+    return { name: tokens[2], list: false, valueType };
+}
+
+function vertexAndFace(elements) {
+    let vertex = null;
+    let face = null;
+    for (const element of elements) {
+        if (element.name === "vertex") {
+            if (vertex || face) {
+                plyError(vertex ? "duplicate vertex element" : "vertex element must come before face");
+            }
+            vertex = element;
+        } else if (element.name === "face") {
+            if (face) {
+                plyError("duplicate face element");
+            }
+            face = element;
+        } else {
+            plyError(`unsupported element '${element.name}'`);
+        }
+    }
+    if (!vertex || !face) {
+        plyError("file must contain vertex and face elements");
+    }
+    if (vertex.properties.some((property) => property.list)) {
+        plyError("list properties on vertices are not supported");
+    }
+    const names = new Set(vertex.properties.map((property) => property.name));
+    if (!names.has("x") || !names.has("y") || !names.has("z")) {
+        plyError("vertex element must have x, y, and z properties");
+    }
+    return { vertex, face };
+}
+
+function indexProperty(face) {
+    let named = -1;
+    let lists = 0;
+    let only = -1;
+    face.properties.forEach((property, index) => {
+        if (!property.list) {
+            return;
+        }
+        lists += 1;
+        only = index;
+        if (property.name === "vertex_indices" || property.name === "vertex_index") {
+            named = index;
+        }
+    });
+    if (named >= 0) {
+        return named;
+    }
+    if (lists === 1) {
+        return only;
+    }
+    plyError("face element has no vertex index list");
+}
+
+function addedProperty(face) {
+    for (let index = 0; index < face.properties.length; index += 1) {
+        const property = face.properties[index];
+        if (!property.list && property.name === "added" && property.valueType.kind === "int") {
+            return index;
+        }
+    }
+    return -1;
+}
+
+function storeAdded(flags, value, faceIndex) {
+    if (!Number.isFinite(value) || value < 0 || value > 255 || !Number.isInteger(value)) {
+        plyError(`face ${faceIndex} added property is out of range`);
+    }
+    flags.push(value);
+}
+
+function parsePly(bytes) {
+    const header = parseHeader(bytes);
+    if (header.encoding === "ascii") {
+        return parsePlyAscii(bytes, header);
+    }
+    return parsePlyBinary(bytes, header);
+}
+
+function asciiTokens(bytes, offset) {
+    const text = new TextDecoder("utf-8").decode(bytes.subarray(offset));
+    return text.trim().length === 0 ? [] : text.trim().split(/\s+/);
+}
+
+function takeToken(tokens, cursor, what) {
+    if (cursor.index >= tokens.length) {
+        plyError(`ASCII file ended while reading ${what}`);
+    }
+    const token = tokens[cursor.index];
+    cursor.index += 1;
+    return token;
+}
+
+function takeNumber(tokens, cursor, what) {
+    const token = takeToken(tokens, cursor, what);
+    if (!FLOAT_TOKEN.test(token)) {
+        plyError(`invalid number '${token}' for ${what}`);
+    }
+    return finiteCoordinate(Number(token), what);
+}
+
+function takeInt(tokens, cursor, what) {
+    const token = takeToken(tokens, cursor, what);
+    if (!INT_TOKEN.test(token)) {
+        plyError(`invalid integer '${token}' for ${what}`);
+    }
+    const value = Number(token);
+    if (!Number.isSafeInteger(value)) {
+        plyError(`invalid integer '${token}' for ${what}`);
+    }
+    return value;
+}
+
+function parsePlyAscii(bytes, header) {
+    const { vertex, face } = vertexAndFace(header.elements);
+    const indexOf = indexProperty(face);
+    const addedOf = addedProperty(face);
+    const tokens = asciiTokens(bytes, header.dataOffset);
+    const cursor = { index: 0 };
+    const vertices = [];
+    for (let index = 0; index < vertex.count; index += 1) {
+        const position = { x: 0, y: 0, z: 0 };
+        let gotX = false;
+        let gotY = false;
+        let gotZ = false;
+        for (const property of vertex.properties) {
+            const what = `vertex ${index}`;
+            if (property.name === "x") {
+                position.x = takeNumber(tokens, cursor, what);
+                gotX = true;
+            } else if (property.name === "y") {
+                position.y = takeNumber(tokens, cursor, what);
+                gotY = true;
+            } else if (property.name === "z") {
+                position.z = takeNumber(tokens, cursor, what);
+                gotZ = true;
+            } else if (property.valueType.kind === "int") {
+                takeInt(tokens, cursor, what);
+            } else {
+                takeNumber(tokens, cursor, what);
+            }
+        }
+        if (!gotX || !gotY || !gotZ) {
+            plyError("vertex is missing x, y, or z");
+        }
+        vertices.push(position);
+    }
+
+    const faces = [];
+    const added = addedOf >= 0 ? [] : null;
+    for (let faceIndex = 0; faceIndex < face.count; faceIndex += 1) {
+        const triangle = [0, 0, 0];
+        for (let propertyIndex = 0; propertyIndex < face.properties.length; propertyIndex += 1) {
+            const property = face.properties[propertyIndex];
+            const what = `face ${faceIndex}`;
+            if (!property.list) {
+                if (propertyIndex === addedOf) {
+                    storeAdded(added, takeInt(tokens, cursor, `${what} added`), faceIndex);
+                } else if (property.valueType.kind === "int") {
+                    takeInt(tokens, cursor, what);
+                } else {
+                    takeNumber(tokens, cursor, what);
+                }
+                continue;
+            }
+            const count = takeInt(tokens, cursor, `${what} list count`);
+            if (count < 0 || count > 1000000) {
+                plyError("face vertex list is too long");
+            }
+            if (propertyIndex === indexOf) {
+                if (count !== 3) {
+                    plyError(`only triangle faces are supported (face ${faceIndex} has ${count} vertices)`);
+                }
+                if (property.valueType.kind !== "int") {
+                    plyError("face vertex indices must be an integer type");
+                }
+                for (let corner = 0; corner < 3; corner += 1) {
+                    const index = takeInt(tokens, cursor, what);
+                    if (index < 0 || index >= vertices.length) {
+                        plyError(`face ${faceIndex} references out-of-range vertex ${index}`);
+                    }
+                    triangle[corner] = index;
+                }
+            } else {
+                for (let skip = 0; skip < count; skip += 1) {
+                    if (property.valueType.kind === "int") {
+                        takeInt(tokens, cursor, what);
+                    } else {
+                        takeNumber(tokens, cursor, what);
+                    }
+                }
+            }
+        }
+        faces.push(triangle[0], triangle[1], triangle[2]);
+    }
+    const packed = packIndexed(vertices, faces, added ? new Uint8Array(added) : null);
+    packed.formatLabel = "PLY ASCII";
+    return packed;
+}
+
+function parsePlyBinary(bytes, header) {
+    const { vertex, face } = vertexAndFace(header.elements);
+    const indexOf = indexProperty(face);
+    const addedOf = addedProperty(face);
+    const indexList = face.properties[indexOf];
+    if (indexList.valueType.kind !== "int") {
+        plyError("face vertex indices must be an integer type");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = header.dataOffset;
+
+    function need(count) {
+        if (offset + count > bytes.length) {
+            plyError("binary file is truncated");
+        }
+    }
+
+    function readScalar(type) {
+        need(type.size);
+        let value = 0;
+        if (type.kind === "float") {
+            value = view.getFloat32(offset, true);
+        } else if (type.kind === "double") {
+            value = view.getFloat64(offset, true);
+        } else if (type.size === 1) {
+            value = type.signed ? view.getInt8(offset) : view.getUint8(offset);
+        } else if (type.size === 2) {
+            value = type.signed ? view.getInt16(offset, true) : view.getUint16(offset, true);
+        } else if (type.size === 4) {
+            value = type.signed ? view.getInt32(offset, true) : view.getUint32(offset, true);
+        } else {
+            plyError("integer wider than 32 bits is not supported");
+        }
+        offset += type.size;
+        return value;
+    }
+
+    const vertices = [];
+    for (let index = 0; index < vertex.count; index += 1) {
+        const position = { x: 0, y: 0, z: 0 };
+        let gotX = false;
+        let gotY = false;
+        let gotZ = false;
+        for (const property of vertex.properties) {
+            const value = readScalar(property.valueType);
+            if (property.name === "x") {
+                position.x = finiteCoordinate(value, `vertex ${index}`);
+                gotX = true;
+            } else if (property.name === "y") {
+                position.y = finiteCoordinate(value, `vertex ${index}`);
+                gotY = true;
+            } else if (property.name === "z") {
+                position.z = finiteCoordinate(value, `vertex ${index}`);
+                gotZ = true;
+            }
+        }
+        if (!gotX || !gotY || !gotZ) {
+            plyError("vertex is missing x, y, or z");
+        }
+        vertices.push(position);
+    }
+
+    const faces = [];
+    const added = addedOf >= 0 ? [] : null;
+    for (let faceIndex = 0; faceIndex < face.count; faceIndex += 1) {
+        const triangle = [0, 0, 0];
+        for (let propertyIndex = 0; propertyIndex < face.properties.length; propertyIndex += 1) {
+            const property = face.properties[propertyIndex];
+            if (!property.list) {
+                const value = readScalar(property.valueType);
+                if (propertyIndex === addedOf) {
+                    storeAdded(added, value, faceIndex);
+                }
+                continue;
+            }
+            const count = readScalar(property.countType);
+            if (count < 0 || count > 1000000) {
+                plyError("face vertex list is too long");
+            }
+            if (propertyIndex === indexOf) {
+                if (count !== 3) {
+                    plyError(`only triangle faces are supported (face ${faceIndex} has ${count} vertices)`);
+                }
+                for (let corner = 0; corner < 3; corner += 1) {
+                    const index = readScalar(property.valueType);
+                    if (index < 0 || index >= vertices.length) {
+                        plyError(`face ${faceIndex} references out-of-range vertex ${index}`);
+                    }
+                    triangle[corner] = index;
+                }
+            } else {
+                for (let skip = 0; skip < count; skip += 1) {
+                    readScalar(property.valueType);
+                }
+            }
+        }
+        faces.push(triangle[0], triangle[1], triangle[2]);
+    }
+    const packed = packIndexed(vertices, faces, added ? new Uint8Array(added) : null);
+    packed.formatLabel = "PLY binary";
+    return packed;
+}
+
+function startsWithSolid(bytes) {
+    let index = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        index = 3;
+    }
+    while (index < bytes.length && bytes[index] <= 32) {
+        index += 1;
+    }
+    const solid = [0x73, 0x6f, 0x6c, 0x69, 0x64];
+    if (index + 5 > bytes.length) {
+        return false;
+    }
+    for (let character = 0; character < 5; character += 1) {
+        if ((bytes[index + character] | 32) !== solid[character]) {
+            return false;
+        }
+    }
+    if (index + 5 < bytes.length) {
+        const next = bytes[index + 5];
+        const alphanumeric = (next >= 48 && next <= 57) || (next >= 65 && next <= 90) ||
+            (next >= 97 && next <= 122);
+        if (alphanumeric) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function containsBytes(bytes, word) {
+    const needle = [];
+    for (let index = 0; index < word.length; index += 1) {
+        needle.push(word.charCodeAt(index));
+    }
+    for (let start = 0; start + needle.length <= bytes.length; start += 1) {
+        let match = true;
+        for (let index = 0; index < needle.length; index += 1) {
+            if ((bytes[start + index] | 32) !== needle[index]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function binarySizeMatches(bytes) {
+    if (bytes.length < 84) {
+        return false;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const count = view.getUint32(80, true);
+    return 84 + count * 50 === bytes.length;
+}
+
+function stlIsAscii(bytes) {
+    let hasNull = false;
+    for (let index = 0; index < bytes.length; index += 1) {
+        if (bytes[index] === 0) {
+            hasNull = true;
+            break;
+        }
+    }
+    if (!startsWithSolid(bytes) || hasNull) {
+        return false;
+    }
+    if (binarySizeMatches(bytes) && !containsBytes(bytes, "facet") && !containsBytes(bytes, "endsolid")) {
+        return false;
+    }
+    return true;
+}
+
+function parseStl(bytes) {
+    if (stlIsAscii(bytes)) {
+        return parseStlAscii(bytes);
+    }
+    return parseStlBinary(bytes);
+}
+
+function parseStlAscii(bytes) {
+    let text = new TextDecoder("utf-8").decode(bytes);
+    if (text.charCodeAt(0) === 0xfeff) {
+        text = text.slice(1);
+    }
+    const tokens = text.trim().length === 0 ? [] : text.trim().split(/\s+/);
+    const corners = [];
+    let index = 0;
+    let facet = 0;
+    const next = () => {
+        if (index >= tokens.length) {
+            stlError(`unexpected end of file in facet ${facet}`);
+        }
+        const token = tokens[index];
+        index += 1;
+        return token;
+    };
+    const same = (token, literal) => token.toLowerCase() === literal;
+    while (index < tokens.length) {
+        const token = tokens[index];
+        if (same(token, "endsolid")) {
+            break;
+        }
+        if (!same(token, "facet")) {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if (index < tokens.length && same(tokens[index], "normal")) {
+            index += 1;
+            for (let component = 0; component < 3; component += 1) {
+                const value = next();
+                if (!FLOAT_TOKEN.test(value) || !Number.isFinite(Number(value))) {
+                    stlError(`invalid number '${value}' in facet ${facet}`);
+                }
+            }
+        }
+        const outer = next();
+        const loop = next();
+        if (!same(outer, "outer") || !same(loop, "loop")) {
+            stlError(`expected 'outer loop' in facet ${facet}`);
+        }
+        for (let corner = 0; corner < 3; corner += 1) {
+            const word = next();
+            if (!same(word, "vertex")) {
+                stlError(`expected 'vertex' in facet ${facet}`);
+            }
+            const x = Number(next());
+            const y = Number(next());
+            const z = Number(next());
+            if (![x, y, z].every((value) => Number.isFinite(value))) {
+                stlError(`invalid vertex in facet ${facet}`);
+            }
+            corners.push({ x, y, z });
+        }
+        const endloop = next();
+        const endfacet = next();
+        if (!same(endloop, "endloop") || !same(endfacet, "endfacet")) {
+            stlError(`expected 'endloop endfacet' in facet ${facet}`);
+        }
+        facet += 1;
+    }
+    const packed = weldTriangles(corners);
+    packed.added = null;
+    packed.formatLabel = "STL ASCII";
+    return packed;
+}
+
+function parseStlBinary(bytes) {
+    if (bytes.length < 84) {
+        stlError("truncated header");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const count = view.getUint32(80, true);
+    if (84 + count * 50 > bytes.length) {
+        stlError("triangle count exceeds file size");
+    }
+    const corners = [];
+    let offset = 84;
+    for (let triangle = 0; triangle < count; triangle += 1) {
+        offset += 12;
+        for (let corner = 0; corner < 3; corner += 1) {
+            const x = view.getFloat32(offset, true);
+            const y = view.getFloat32(offset + 4, true);
+            const z = view.getFloat32(offset + 8, true);
+            offset += 12;
+            if (![x, y, z].every((value) => Number.isFinite(value))) {
+                stlError(`non-finite coordinate in triangle ${triangle}`);
+            }
+            corners.push({ x, y, z });
+        }
+        offset += 2;
+    }
+    const packed = weldTriangles(corners);
+    packed.added = null;
+    packed.formatLabel = "STL binary";
+    return packed;
+}
+
+// Undirected edges used by exactly one triangle. Non-manifold edges (more
+// than two faces) are not included.
+export function boundaryEdges(positions, indices) {
+    const counts = new Map();
+    const touch = (i, j) => {
+        const low = i < j ? i : j;
+        const high = i < j ? j : i;
+        const key = `${low},${high}`;
+        counts.set(key, (counts.get(key) || 0) + 1);
+    };
+    for (let index = 0; index < indices.length; index += 3) {
+        touch(indices[index], indices[index + 1]);
+        touch(indices[index + 1], indices[index + 2]);
+        touch(indices[index + 2], indices[index]);
+    }
+    const segments = [];
+    let count = 0;
+    for (const [key, used] of counts) {
+        if (used !== 1) {
+            continue;
+        }
+        const comma = key.indexOf(",");
+        const low = Number(key.slice(0, comma));
+        const high = Number(key.slice(comma + 1));
+        segments.push(
+            positions[low * 3], positions[low * 3 + 1], positions[low * 3 + 2],
+            positions[high * 3], positions[high * 3 + 1], positions[high * 3 + 2],
+        );
+        count += 1;
+    }
+    return { positions: new Float32Array(segments), count };
+}

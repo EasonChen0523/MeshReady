@@ -2,6 +2,7 @@
 #include "synthetic.hpp"
 
 #include "meshready/halfedge_mesh.hpp"
+#include "meshready/io.hpp"
 #include "meshready/repair.hpp"
 #include "meshready/report.hpp"
 
@@ -398,6 +399,67 @@ void test_closed_mesh_and_degenerate_count() {
     EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
 }
 
+void test_filled_faces_round_trip_as_added() {
+    const TriangleSoup soup = make_grid(5, 5, {{1, 1, 0}, {3, 3, 0}});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const int faces_before = mesh.face_count();
+    const TriangleSoup before = mesh.to_soup();
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(report.faces_added, 2);
+    TriangleSoup after = mesh.to_soup();
+    EXPECT_EQ(after.faces.size(), before.faces.size() + static_cast<std::size_t>(report.faces_added));
+    for (std::size_t face = 0; face < before.faces.size(); ++face) {
+        EXPECT(after.faces[face] == before.faces[face]);
+    }
+    after.face_added.assign(after.faces.size(), 0);
+    for (std::size_t face = static_cast<std::size_t>(faces_before); face < after.faces.size(); ++face) {
+        after.face_added[face] = 1;
+    }
+
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "meshready-added-roundtrip";
+    std::filesystem::create_directories(directory);
+    const meshready::MeshFormat formats[] = {meshready::MeshFormat::PlyAscii,
+                                             meshready::MeshFormat::PlyBinaryLittleEndian};
+    const char* names[] = {"filled_ascii.ply", "filled_binary.ply"};
+    for (int index = 0; index < 2; ++index) {
+        const std::filesystem::path path = directory / names[index];
+        meshready::write_mesh(path.string(), after, formats[index]);
+        const meshready::ImportedSoup imported = meshready::read_mesh(path.string());
+        EXPECT(imported.format == formats[index]);
+        EXPECT_EQ(imported.soup.face_added.size(), after.face_added.size());
+        int marked = 0;
+        for (std::size_t face = 0; face < imported.soup.face_added.size(); ++face) {
+            EXPECT_EQ(static_cast<int>(imported.soup.face_added[face]),
+                      static_cast<int>(after.face_added[face]));
+            if (imported.soup.face_added[face] != 0) {
+                ++marked;
+            }
+        }
+        EXPECT_EQ(marked, report.faces_added);
+        EXPECT(imported.soup.faces == after.faces);
+        if (index == 0) {
+            std::ifstream file(path);
+            std::stringstream buffer;
+            buffer << file.rdbuf();
+            const std::string text = buffer.str();
+            EXPECT(text.find("property uchar added") != std::string::npos);
+        }
+    }
+
+    TriangleSoup unmarked = after;
+    unmarked.face_added.clear();
+    const std::filesystem::path plain = directory / "filled_plain.ply";
+    meshready::write_mesh(plain.string(), unmarked, meshready::MeshFormat::PlyAscii);
+    const meshready::ImportedSoup plain_read = meshready::read_mesh(plain.string());
+    EXPECT(plain_read.soup.face_added.empty());
+    EXPECT(plain_read.soup.faces == after.faces);
+    std::ifstream plain_file(plain);
+    std::stringstream plain_buffer;
+    plain_buffer << plain_file.rdbuf();
+    EXPECT(plain_buffer.str().find("added") == std::string::npos);
+}
+
 void test_report_json() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube(), false);
     meshready::StatsReport stats;
@@ -443,6 +505,7 @@ int main() {
     test_perimeter_tie_break();
     test_collinear_hole_uses_fan_fallback();
     test_closed_mesh_and_degenerate_count();
+    test_filled_faces_round_trip_as_added();
     test_report_json();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";

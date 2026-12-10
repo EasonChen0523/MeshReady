@@ -50,18 +50,42 @@ meshready input.stl -o output.stl
 meshready input.ply -o output.ply --ascii
 meshready input.stl -o output.stl --report report.json
 meshready input.stl -o output.stl --fill-holes 32 --report report.json
+meshready before.ply -o after.ply --fill-holes 32 --mark-added --ascii --report report.json
 ```
 
 `--fill-holes` is off by default. `32` fills holes of up to 32 boundary edges and leaves longer boundaries unchanged.
 
+`--mark-added` writes a per-face `uchar` property named `added` on PLY output. `0` is a face that was already in the input. `1` is a face appended by this run (hole filling appends faces). The property is omitted unless the flag is set, so default PLY output stays the same. STL has no per-face properties; `--mark-added` with an `.stl` output is an error and does not write the file.
+
 Supported formats:
 
 - STL, ASCII and binary
-- PLY, ASCII and binary little-endian, with vertex `x`/`y`/`z` and face `vertex_indices`
+- PLY, ASCII and binary little-endian, with vertex `x`/`y`/`z` and face `vertex_indices`. With `--mark-added`, faces also have `property uchar added`.
 
 Binary is the default output. `--ascii` writes the text variant. The format family follows the file extension (`.stl` or `.ply`).
 
 STL has no vertex indices. On load, corners that share an exact position are welded so triangles become one connected mesh. PLY indices are kept as they are stored, including seams where two vertices share a position on purpose.
+
+## Viewer
+
+`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, loaded from a pinned CDN URL in `viewer/index.html`. Mesh parsing is hand-written. The C++ tool does not link this library.
+
+Mesh files and the optional JSON report are read in the browser. They are not uploaded.
+
+Serve the folder over HTTP (ES modules do not load from a `file://` URL):
+
+```bash
+cd viewer
+python3 -m http.server
+```
+
+Open the URL the server prints. Load demo shows a synthetic grid patch with two holes, the same patch after `--fill-holes 8 --mark-added`, and its JSON report. You can also drop or pick an STL or PLY file on each view, and drop a `--report` JSON file on the report panel.
+
+Boundary edges are edges used by one triangle. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
+
+`.github/workflows/pages.yml` deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
+
+![MeshReady viewer with the synthetic before and after meshes](viewer/demo/screenshot.png)
 
 ## Data
 

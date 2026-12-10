@@ -15,7 +15,7 @@ void print_usage(std::ostream& out) {
            "\n"
            "Usage:\n"
            "  meshready <input> -o <output> [--fill-holes <max_boundary_edges>]\n"
-           "            [--report <report.json>] [--ascii]\n"
+           "            [--mark-added] [--report <report.json>] [--ascii]\n"
            "  meshready -h\n"
            "\n"
            "Reads an STL or PLY triangle mesh, optionally fills small holes, prints\n"
@@ -34,6 +34,14 @@ void print_usage(std::ostream& out) {
            "                                   Loops that touch non-manifold vertices\n"
            "                                   or edges are skipped. Keep the value\n"
            "                                   below the outer boundary length.\n"
+           "  --mark-added                     On PLY output, write a per-face uchar\n"
+           "                                   property named added. 0 is a face that\n"
+           "                                   was already in the input. 1 is a face\n"
+           "                                   appended by repair (hole filling).\n"
+           "                                   Omitted unless this flag is set, so\n"
+           "                                   default PLY output is unchanged.\n"
+           "                                   Not valid with STL output, which has\n"
+           "                                   no place for a per-face property.\n"
            "  --report <path>                  Write a JSON file of the topology stats\n"
            "  --ascii                          Write ASCII STL or ASCII PLY\n"
            "                                   (binary is the default)\n"
@@ -78,10 +86,12 @@ int run(int argc, char** argv) {
     std::string report_path;
     bool ascii = false;
     bool fill_holes = false;
+    bool mark_added = false;
     int max_boundary_edges = 0;
     bool saw_output = false;
     bool saw_report = false;
     bool saw_fill = false;
+    bool saw_mark = false;
 
     for (std::size_t index = 0; index < args.size(); ++index) {
         const std::string& arg = args[index];
@@ -109,6 +119,14 @@ int run(int argc, char** argv) {
             ascii = true;
             continue;
         }
+        if (arg == "--mark-added") {
+            if (saw_mark) {
+                throw std::runtime_error("mark-added given more than once");
+            }
+            mark_added = true;
+            saw_mark = true;
+            continue;
+        }
         if (arg == "--fill-holes") {
             if (saw_fill) {
                 throw std::runtime_error("fill-holes given more than once");
@@ -134,6 +152,9 @@ int run(int argc, char** argv) {
 
     const meshready::LoadedMesh loaded = meshready::load_mesh(input);
     meshready::HalfedgeMesh mesh = loaded.mesh;
+    // Hole filling only appends faces, so indices below this count are the
+    // input faces and anything after them was added by this run.
+    const int faces_before_repair = mesh.face_count();
     meshready::RepairReport fill_report;
     if (fill_holes) {
         fill_report = meshready::fill_small_holes(mesh, max_boundary_edges);
@@ -168,7 +189,30 @@ int run(int argc, char** argv) {
     }
 
     const meshready::MeshFormat output_format = meshready::format_from_path(output, ascii);
-    meshready::write_mesh(output, mesh.to_soup(), output_format);
+    meshready::TriangleSoup soup = mesh.to_soup();
+    if (mark_added) {
+        if (meshready::is_stl(output_format)) {
+            throw std::runtime_error("--mark-added applies only to PLY output");
+        }
+        const std::size_t original = static_cast<std::size_t>(faces_before_repair);
+        if (soup.faces.size() < original) {
+            throw std::runtime_error("repair removed faces; --mark-added cannot label them");
+        }
+        soup.face_added.assign(soup.faces.size(), 0);
+        for (std::size_t index = original; index < soup.faces.size(); ++index) {
+            soup.face_added[index] = 1;
+        }
+        int marked = 0;
+        for (unsigned char flag : soup.face_added) {
+            if (flag != 0) {
+                ++marked;
+            }
+        }
+        std::cout << "mark_added: " << marked << "\n";
+    } else {
+        std::cout << "mark_added: off\n";
+    }
+    meshready::write_mesh(output, soup, output_format);
     std::cout << "output_format: " << meshready::to_string(output_format) << "\n";
     std::cout << "wrote: " << output << "\n";
 

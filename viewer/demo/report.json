@@ -1,0 +1,30 @@
+{
+  "input": "viewer/demo/before.ply",
+  "output": "viewer/demo/after.ply",
+  "input_format": "ply_ascii",
+  "output_format": "ply_ascii",
+  "vertices": 42,
+  "faces": 60,
+  "edges": 101,
+  "boundary_loops": 1,
+  "components": 1,
+  "non_manifold_edges": 0,
+  "degenerate_faces_skipped": 0,
+  "repairs": {
+    "fill_small_holes": {
+      "status": "applied",
+      "max_boundary_edges": 8,
+      "boundary_loops_found": 3,
+      "holes_filled": 2,
+      "holes_skipped": 1,
+      "faces_added": 3,
+      "vertices_added": 0,
+      "largest_boundary_preserved": true,
+      "skipped": [
+        {"edge_count": 22, "reason": "largest boundary preserved"}
+      ]
+    },
+    "remove_small_components": "stub",
+    "fix_non_manifold": "stub"
+  }
+}
