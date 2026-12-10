@@ -30,6 +30,9 @@ MeshFormat format_from_path(const std::string& path, bool ascii);
 ImportedSoup read_mesh(const std::string& path);
 
 // Throws std::runtime_error on I/O errors, unsupported faces, or bad indices.
+// A non-empty TriangleSoup::face_added on PLY output writes `property uchar
+// added` (one byte per face). The vector must be empty or the same length as
+// faces. STL output ignores face_added, so an STL file is unchanged by it.
 void write_mesh(const std::string& path, const TriangleSoup& soup, MeshFormat format);
 
 // read_mesh, then build a half-edge mesh. STL is welded by exact position.

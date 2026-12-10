@@ -275,6 +275,35 @@ int vertex_index_property(const Element& face) {
     ply_error("face element has no vertex index list");
 }
 
+// First integer scalar named "added", or -1. A float or a list with that name
+// is not the flag; those properties are skipped like any other extra field.
+int face_added_property_index(const Element& face) {
+    for (int index = 0; index < static_cast<int>(face.properties.size()); ++index) {
+        const Property& property = face.properties[static_cast<std::size_t>(index)];
+        if (!property.list && property.name == "added" && property.value_kind == ScalarKind::Int) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void store_added_flag(std::vector<unsigned char>& flags, std::int64_t value, int face_index) {
+    if (value < 0 || value > 255) {
+        ply_error("face " + std::to_string(face_index) + " added property is out of range");
+    }
+    flags.push_back(static_cast<unsigned char>(value));
+}
+
+void attach_added_flags(TriangleSoup& soup, int added_property, std::vector<unsigned char>& flags) {
+    if (added_property < 0) {
+        return;
+    }
+    if (flags.size() != soup.faces.size()) {
+        ply_error("added property does not cover every face");
+    }
+    soup.face_added = std::move(flags);
+}
+
 std::string read_token(std::istream& in, const std::string& what) {
     std::string token;
     in >> token;
@@ -327,6 +356,11 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
     const Element* face = nullptr;
     const Element& vertex = require_vertex_and_face(header, face);
     const int index_property = vertex_index_property(*face);
+    const int added_property = face_added_property_index(*face);
+    std::vector<unsigned char> added_flags;
+    if (added_property >= 0) {
+        added_flags.reserve(static_cast<std::size_t>(face->count));
+    }
     std::string body(reinterpret_cast<const char*>(data.data() + header.data_offset),
                      data.size() - header.data_offset);
     std::istringstream in(body);
@@ -368,7 +402,12 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
             const Property& property = face->properties[static_cast<std::size_t>(property_index)];
             const std::string what = "face " + std::to_string(face_index);
             if (!property.list) {
-                (void)read_token(in, what);
+                if (property_index == added_property) {
+                    const long long value = read_ascii_int(in, what + " added");
+                    store_added_flag(added_flags, value, face_index);
+                } else {
+                    (void)read_token(in, what);
+                }
                 continue;
             }
             const long long count = read_ascii_int(in, what + " list count");
@@ -394,6 +433,7 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
         }
         imported.soup.faces.push_back(triangle);
     }
+    attach_added_flags(imported.soup, added_property, added_flags);
     return imported;
 }
 
@@ -447,6 +487,11 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
     const Element* face = nullptr;
     const Element& vertex = require_vertex_and_face(header, face);
     const int index_property = vertex_index_property(*face);
+    const int added_property = face_added_property_index(*face);
+    std::vector<unsigned char> added_flags;
+    if (added_property >= 0) {
+        added_flags.reserve(static_cast<std::size_t>(face->count));
+    }
     Cursor cursor(data, header.data_offset);
 
     ImportedSoup imported;
@@ -491,7 +536,15 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
              ++property_index) {
             const Property& property = face->properties[static_cast<std::size_t>(property_index)];
             if (!property.list) {
-                (void)cursor.take(static_cast<std::size_t>(property.value_width));
+                if (property_index == added_property) {
+                    const unsigned char* bytes =
+                        cursor.take(static_cast<std::size_t>(property.value_width));
+                    const std::int64_t value =
+                        read_le_int(bytes, property.value_width, property.value_signed);
+                    store_added_flag(added_flags, value, face_index);
+                } else {
+                    (void)cursor.take(static_cast<std::size_t>(property.value_width));
+                }
                 continue;
             }
             const unsigned char* count_bytes =
@@ -523,6 +576,7 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
         }
         imported.soup.faces.push_back(triangle);
     }
+    attach_added_flags(imported.soup, added_property, added_flags);
     return imported;
 }
 
@@ -541,6 +595,12 @@ ImportedSoup read_ply_bytes(const std::vector<unsigned char>& data, const std::s
 
 void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
     validate_soup_indices(soup);
+    // Empty face_added means "omit the property", which keeps the default PLY
+    // bytes the same. A non-empty vector is the per-face uchar flag.
+    const bool mark_added = !soup.face_added.empty();
+    if (mark_added && soup.face_added.size() != soup.faces.size()) {
+        throw std::runtime_error("PLY: face added flags do not match the face count");
+    }
     std::ofstream out(path, std::ios::binary);
     if (!out) {
         throw std::runtime_error("failed to open " + path + " for writing");
@@ -548,6 +608,9 @@ void write_ply_file(const std::string& path, const TriangleSoup& soup, bool asci
     out << "ply\n";
     out << "format " << (ascii ? "ascii 1.0" : "binary_little_endian 1.0") << "\n";
     out << "comment written by MeshReady\n";
+    if (mark_added) {
+        out << "comment face property added is 1 for faces appended by repair\n";
+    }
     out << "element vertex " << soup.vertices.size() << "\n";
     if (ascii) {
         out << "property double x\n";
@@ -560,14 +623,22 @@ void write_ply_file(const std::string& path, const TriangleSoup& soup, bool asci
     }
     out << "element face " << soup.faces.size() << "\n";
     out << "property list uchar int vertex_indices\n";
+    if (mark_added) {
+        out << "property uchar added\n";
+    }
     out << "end_header\n";
     if (ascii) {
         out << std::setprecision(std::numeric_limits<double>::max_digits10);
         for (const Vec3& vertex : soup.vertices) {
             out << vertex.x << ' ' << vertex.y << ' ' << vertex.z << '\n';
         }
-        for (const std::array<int, 3>& face : soup.faces) {
-            out << "3 " << face[0] << ' ' << face[1] << ' ' << face[2] << '\n';
+        for (std::size_t face_index = 0; face_index < soup.faces.size(); ++face_index) {
+            const std::array<int, 3>& face = soup.faces[face_index];
+            out << "3 " << face[0] << ' ' << face[1] << ' ' << face[2];
+            if (mark_added) {
+                out << ' ' << static_cast<unsigned int>(soup.face_added[face_index]);
+            }
+            out << '\n';
         }
     } else {
         for (const Vec3& vertex : soup.vertices) {
@@ -575,12 +646,17 @@ void write_ply_file(const std::string& path, const TriangleSoup& soup, bool asci
             byteio::write_f32_le(out, static_cast<float>(vertex.y));
             byteio::write_f32_le(out, static_cast<float>(vertex.z));
         }
-        for (const std::array<int, 3>& face : soup.faces) {
+        for (std::size_t face_index = 0; face_index < soup.faces.size(); ++face_index) {
+            const std::array<int, 3>& face = soup.faces[face_index];
             const unsigned char count = 3;
             out.write(reinterpret_cast<const char*>(&count), 1);
             byteio::write_i32_le(out, face[0]);
             byteio::write_i32_le(out, face[1]);
             byteio::write_i32_le(out, face[2]);
+            if (mark_added) {
+                const unsigned char flag = soup.face_added[face_index];
+                out.write(reinterpret_cast<const char*>(&flag), 1);
+            }
         }
     }
     out.flush();

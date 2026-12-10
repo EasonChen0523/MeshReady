@@ -5,6 +5,7 @@
 #include "meshready/io.hpp"
 #include "meshready/report.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -223,6 +224,228 @@ void test_ply_details() {
     EXPECT((doubles.soup.faces[0] == std::array<int, 3>{0, 1, 2}));
 }
 
+std::string read_file_text(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    return buffer.str();
+}
+
+void expect_added(const std::vector<unsigned char>& got, const std::vector<unsigned char>& expected) {
+    EXPECT_EQ(got.size(), expected.size());
+    const std::size_t count = std::min(got.size(), expected.size());
+    for (std::size_t index = 0; index < count; ++index) {
+        EXPECT_EQ(static_cast<int>(got[index]), static_cast<int>(expected[index]));
+    }
+}
+
+void test_ply_added_face_property() {
+    fs::create_directories(kDir);
+    const std::vector<unsigned char> flags{0, 1, 0, 1};
+    TriangleSoup marked = make_tetrahedron();
+    marked.face_added = flags;
+
+    const MeshFormat formats[] = {MeshFormat::PlyAscii, MeshFormat::PlyBinaryLittleEndian};
+    const char* names[] = {"added_ascii.ply", "added_binary.ply"};
+    for (int index = 0; index < 2; ++index) {
+        const fs::path path = kDir / names[index];
+        meshready::write_mesh(path.string(), marked, formats[index]);
+        const meshready::ImportedSoup imported = meshready::read_mesh(path.string());
+        EXPECT(imported.format == formats[index]);
+        EXPECT(imported.soup.vertices == marked.vertices);
+        EXPECT(imported.soup.faces == marked.faces);
+        expect_added(imported.soup.face_added, flags);
+        const HalfedgeMesh mesh = HalfedgeMesh::from_soup(imported.soup, false);
+        EXPECT_EQ(mesh.face_count(), 4);
+        EXPECT_EQ(mesh.vertex_count(), 4);
+    }
+
+    const fs::path plain_path = kDir / "plain_ascii.ply";
+    const fs::path plain_again = kDir / "plain_ascii_again.ply";
+    const TriangleSoup plain = make_tetrahedron();
+    meshready::write_mesh(plain_path.string(), plain, MeshFormat::PlyAscii);
+    meshready::write_mesh(plain_again.string(), plain, MeshFormat::PlyAscii);
+    const std::string plain_text = read_file_text(plain_path);
+    EXPECT(plain_text == read_file_text(plain_again));
+    EXPECT(plain_text.find("added") == std::string::npos);
+    EXPECT(plain_text.find("property list uchar int vertex_indices") != std::string::npos);
+    const meshready::ImportedSoup plain_read = meshready::read_mesh(plain_path.string());
+    EXPECT(plain_read.soup.face_added.empty());
+    EXPECT(plain_read.soup.faces == plain.faces);
+
+    const std::string marked_text = read_file_text(kDir / "added_ascii.ply");
+    EXPECT(marked_text.find("property uchar added") != std::string::npos);
+    EXPECT(marked_text.find("3 0 2 1 0\n") != std::string::npos);
+    EXPECT(marked_text.find("3 0 1 3 1\n") != std::string::npos);
+    EXPECT(marked_text.find("3 0 3 2 0\n") != std::string::npos);
+    EXPECT(marked_text.find("3 1 2 3 1\n") != std::string::npos);
+
+    TriangleSoup with_flags = plain;
+    with_flags.face_added = flags;
+    const fs::path stl_plain = kDir / "added_ignored_plain.stl";
+    const fs::path stl_flags = kDir / "added_ignored_flags.stl";
+    const fs::path stl_plain_bin = kDir / "added_ignored_plain_bin.stl";
+    const fs::path stl_flags_bin = kDir / "added_ignored_flags_bin.stl";
+    meshready::write_mesh(stl_plain.string(), plain, MeshFormat::StlAscii);
+    meshready::write_mesh(stl_flags.string(), with_flags, MeshFormat::StlAscii);
+    meshready::write_mesh(stl_plain_bin.string(), plain, MeshFormat::StlBinary);
+    meshready::write_mesh(stl_flags_bin.string(), with_flags, MeshFormat::StlBinary);
+    EXPECT(read_file_text(stl_plain) == read_file_text(stl_flags));
+    EXPECT(read_file_text(stl_plain_bin) == read_file_text(stl_flags_bin));
+    EXPECT(read_file_text(stl_plain).find("added") == std::string::npos);
+    const meshready::ImportedSoup stl_read = meshready::read_mesh(stl_flags.string());
+    EXPECT(stl_read.soup.face_added.empty());
+    EXPECT_EQ(stl_read.soup.faces.size(), std::size_t{4});
+
+    TriangleSoup mismatched = make_single_triangle();
+    mismatched.face_added = {0, 1};
+    bool mismatched_threw = false;
+    try {
+        meshready::write_mesh((kDir / "mismatched.ply").string(), mismatched, MeshFormat::PlyAscii);
+    } catch (const std::runtime_error& error) {
+        mismatched_threw = std::string(error.what()).find("do not match") != std::string::npos;
+    }
+    EXPECT(mismatched_threw);
+
+    const fs::path added_first = kDir / "added_before_indices.ply";
+    {
+        std::ofstream out(added_first);
+        out << "ply\nformat ascii 1.0\n"
+               "element vertex 3\n"
+               "property float x\nproperty float y\nproperty float z\n"
+               "element face 2\n"
+               "property uchar added\n"
+               "property list uchar int vertex_indices\n"
+               "end_header\n"
+               "0 0 0\n1 0 0\n0 1 0\n"
+               "0 3 0 1 2\n"
+               "1 3 0 2 1\n";
+    }
+    const meshready::ImportedSoup first = meshready::read_mesh(added_first.string());
+    EXPECT((first.soup.faces[0] == std::array<int, 3>{0, 1, 2}));
+    EXPECT((first.soup.faces[1] == std::array<int, 3>{0, 2, 1}));
+    expect_added(first.soup.face_added, {0, 1});
+
+    const fs::path quality = kDir / "face_quality.ply";
+    {
+        std::ofstream out(quality);
+        out << "ply\nformat ascii 1.0\n"
+               "element vertex 3\n"
+               "property float x\nproperty float y\nproperty float z\n"
+               "element face 1\n"
+               "property list uchar int vertex_indices\n"
+               "property uchar quality\n"
+               "end_header\n"
+               "0 0 0\n1 0 0\n0 1 0\n"
+               "3 0 1 2 5\n";
+    }
+    const meshready::ImportedSoup quality_read = meshready::read_mesh(quality.string());
+    EXPECT(quality_read.soup.face_added.empty());
+    EXPECT((quality_read.soup.faces[0] == std::array<int, 3>{0, 1, 2}));
+
+    const fs::path float_added = kDir / "float_added.ply";
+    {
+        std::ofstream out(float_added);
+        out << "ply\nformat ascii 1.0\n"
+               "element vertex 3\n"
+               "property float x\nproperty float y\nproperty float z\n"
+               "element face 1\n"
+               "property float added\n"
+               "property list uchar int vertex_indices\n"
+               "end_header\n"
+               "0 0 0\n1 0 0\n0 1 0\n"
+               "0.5 3 0 1 2\n";
+    }
+    const meshready::ImportedSoup float_read = meshready::read_mesh(float_added.string());
+    EXPECT(float_read.soup.face_added.empty());
+    EXPECT((float_read.soup.faces[0] == std::array<int, 3>{0, 1, 2}));
+
+    const int bad_values[] = {300, -1};
+    for (int bad : bad_values) {
+        const fs::path path = kDir / ("added_bad_" + std::to_string(bad) + ".ply");
+        {
+            std::ofstream out(path);
+            out << "ply\nformat ascii 1.0\n"
+                   "element vertex 3\n"
+                   "property float x\nproperty float y\nproperty float z\n"
+                   "element face 1\n"
+                   "property list uchar int vertex_indices\n"
+                   "property int added\n"
+                   "end_header\n"
+                   "0 0 0\n1 0 0\n0 1 0\n"
+                   "3 0 1 2 " << bad << "\n";
+        }
+        bool rejected = false;
+        try {
+            (void)meshready::read_mesh(path.string());
+        } catch (const std::runtime_error& error) {
+            rejected = std::string(error.what()).find("out of range") != std::string::npos;
+        }
+        EXPECT(rejected);
+    }
+
+    std::string header =
+        "ply\nformat binary_little_endian 1.0\nelement vertex 3\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element face 1\nproperty list uchar int vertex_indices\n"
+        "property uchar quality\nproperty uchar added\nend_header\n";
+    std::vector<unsigned char> binary(header.begin(), header.end());
+    const float coordinates[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    for (float value : coordinates) {
+        append_f32(binary, value);
+    }
+    binary.push_back(3);
+    append_u32(binary, 0);
+    append_u32(binary, 1);
+    append_u32(binary, 2);
+    binary.push_back(7);
+    binary.push_back(1);
+    const fs::path binary_path = kDir / "added_after_quality.ply";
+    write_bytes(binary_path, binary);
+    const meshready::ImportedSoup binary_read = meshready::read_mesh(binary_path.string());
+    EXPECT(binary_read.format == MeshFormat::PlyBinaryLittleEndian);
+    EXPECT_EQ(binary_read.soup.vertices[1].x, 1.0);
+    EXPECT((binary_read.soup.faces[0] == std::array<int, 3>{0, 1, 2}));
+    expect_added(binary_read.soup.face_added, {1});
+}
+
+void test_viewer_demo_marks_new_faces() {
+    const std::string dir = std::string(MESHREADY_SOURCE_DIR) + "/viewer/demo/";
+    const meshready::ImportedSoup before = meshready::read_mesh(dir + "before.ply");
+    const meshready::ImportedSoup after = meshready::read_mesh(dir + "after.ply");
+    EXPECT(before.format == MeshFormat::PlyAscii);
+    EXPECT(after.format == MeshFormat::PlyAscii);
+    EXPECT(before.soup.face_added.empty());
+    EXPECT_EQ(after.soup.face_added.size(), after.soup.faces.size());
+    EXPECT(after.soup.vertices == before.soup.vertices);
+    EXPECT(after.soup.faces.size() > before.soup.faces.size());
+    for (std::size_t index = 0; index < before.soup.faces.size(); ++index) {
+        EXPECT(after.soup.faces[index] == before.soup.faces[index]);
+        EXPECT_EQ(static_cast<int>(after.soup.face_added[index]), 0);
+    }
+    for (std::size_t index = before.soup.faces.size(); index < after.soup.faces.size(); ++index) {
+        EXPECT_EQ(static_cast<int>(after.soup.face_added[index]), 1);
+    }
+    const HalfedgeMesh before_mesh = HalfedgeMesh::from_soup(before.soup, false);
+    const HalfedgeMesh after_mesh = HalfedgeMesh::from_soup(after.soup, false);
+    EXPECT(after_mesh.boundary_loop_count() >= 1);
+    EXPECT(after_mesh.boundary_loop_count() < before_mesh.boundary_loop_count());
+    EXPECT_EQ(after_mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(after_mesh.face_count() - before_mesh.face_count(),
+              static_cast<int>(after.soup.faces.size() - before.soup.faces.size()));
+
+    std::ifstream report(dir + "report.json");
+    std::stringstream buffer;
+    buffer << report.rdbuf();
+    const std::string text = buffer.str();
+    EXPECT(text.find("\"faces_added\": 3") != std::string::npos);
+    EXPECT(text.find("\"holes_filled\": 2") != std::string::npos);
+    EXPECT(text.find("\"largest_boundary_preserved\": true") != std::string::npos);
+    EXPECT(text.find("\"boundary_loops\": 1") != std::string::npos);
+    EXPECT(text.find("\"vertices\": 42") != std::string::npos);
+    EXPECT(text.find("\"faces\": 60") != std::string::npos);
+}
+
 void test_errors_and_report() {
     fs::create_directories(kDir);
     const fs::path junk = kDir / "junk.stl";
@@ -291,6 +514,8 @@ int main() {
     test_stl_corner_duplication();
     test_binary_stl_with_solid_header();
     test_ply_details();
+    test_ply_added_face_property();
+    test_viewer_demo_marks_new_faces();
     test_errors_and_report();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";

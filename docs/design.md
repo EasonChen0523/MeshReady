@@ -14,6 +14,7 @@ Implemented:
 - boundary-loop count, connected-component count, and non-manifold edge count
 - a CLI that loads a mesh, prints those statistics, and writes it out
 - a hand-written JSON stats report
+- an optional PLY per-face `added` property, written by `--mark-added`
 
 Hole filling is implemented. See `docs/hole-filling.md`.
 
@@ -64,6 +65,8 @@ STL ASCII is recognized when the file starts with `solid` (any case) and does no
 PLY reading follows the header. Vertex properties other than `x`, `y`, and `z` are skipped. Face vertex indices are the `vertex_indices` or `vertex_index` list, or the only list property on the face. Faces that are not triangles are rejected. `binary_big_endian` is rejected. Unknown elements are rejected so the binary layout cannot be misread.
 
 The ASCII PLY writer stores coordinates as `double` so a text round-trip keeps the full value. The binary PLY writer stores coordinates as little-endian `float`.
+
+`--mark-added` adds a per-face `property uchar added` to PLY output. The value is 0 for a face that was already loaded and 1 for a face appended by repair. Hole filling only appends, so the flags line up with the new faces. The property is omitted unless the flag is set, and STL output never includes it (`--mark-added` with an `.stl` path is an error). On read, an integer face scalar named `added` is stored in `TriangleSoup::face_added`. A float or list with that name is skipped, the same as any other extra face field. The half-edge mesh does not keep the flags; `to_soup()` leaves `face_added` empty.
 
 ## Repair policy
 

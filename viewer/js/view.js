@@ -1,0 +1,206 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const VIEW_BACKGROUND = 0x141a22;
+const MESH_COLOR = 0xd5dde6;
+const ADDED_COLOR = 0xe3a008;
+const BOUNDARY_COLOR = 0xff4d6d;
+
+function geometryFrom(positions, indices) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    if (indices.length > 0) {
+        geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    }
+    geometry.computeVertexNormals();
+    return geometry;
+}
+
+function indicesWithoutAdded(indices, added) {
+    const kept = [];
+    const faces = indices.length / 3;
+    for (let face = 0; face < faces; face += 1) {
+        if (added[face]) {
+            continue;
+        }
+        kept.push(indices[face * 3], indices[face * 3 + 1], indices[face * 3 + 2]);
+    }
+    return new Uint32Array(kept);
+}
+
+function indicesOnlyAdded(indices, added) {
+    const kept = [];
+    const faces = indices.length / 3;
+    for (let face = 0; face < faces; face += 1) {
+        if (!added[face]) {
+            continue;
+        }
+        kept.push(indices[face * 3], indices[face * 3 + 1], indices[face * 3 + 2]);
+    }
+    return new Uint32Array(kept);
+}
+
+export function createViewport(canvas) {
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(VIEW_BACKGROUND);
+
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
+    camera.up.set(0, 0, 1);
+    camera.position.set(4, -5, 3);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.target.set(0, 0, 0);
+    controls.enableDamping = false;
+    controls.update();
+
+    scene.add(new THREE.HemisphereLight(0xf7f8fb, 0x2c3644, 0.9));
+    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+    key.position.set(4, -3, 8);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0x9eb6cc, 0.45);
+    fill.position.set(-5, 4, 2);
+    scene.add(fill);
+
+    const material = new THREE.MeshStandardMaterial({
+        color: MESH_COLOR,
+        metalness: 0.04,
+        roughness: 0.58,
+        side: THREE.DoubleSide,
+        flatShading: false,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+    });
+    const addedMaterial = new THREE.MeshStandardMaterial({
+        color: ADDED_COLOR,
+        emissive: 0x6a4a00,
+        emissiveIntensity: 0.28,
+        metalness: 0.02,
+        roughness: 0.42,
+        side: THREE.DoubleSide,
+        flatShading: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+    });
+    const lineMaterial = new THREE.LineBasicMaterial({ color: BOUNDARY_COLOR });
+
+    let payload = null;
+    let baseMesh = null;
+    let addedMesh = null;
+    let boundaryLines = null;
+    let box = new THREE.Box3();
+    const display = {
+        wireframe: false,
+        flat: false,
+        showBoundary: true,
+        showAdded: true,
+    };
+
+    function disposeObject(object) {
+        if (!object) {
+            return;
+        }
+        scene.remove(object);
+        object.geometry.dispose();
+    }
+
+    function rebuild() {
+        disposeObject(baseMesh);
+        disposeObject(addedMesh);
+        disposeObject(boundaryLines);
+        baseMesh = null;
+        addedMesh = null;
+        boundaryLines = null;
+        box.makeEmpty();
+        if (!payload || payload.positions.length === 0 || payload.indices.length === 0) {
+            return;
+        }
+        box.setFromBufferAttribute(new THREE.BufferAttribute(payload.positions, 3));
+        const highlight = display.showAdded && payload.added && payload.added.some((value) => value !== 0);
+        const baseIndices = highlight ? indicesWithoutAdded(payload.indices, payload.added) : payload.indices;
+        if (baseIndices.length > 0) {
+            baseMesh = new THREE.Mesh(geometryFrom(payload.positions, baseIndices), material);
+            baseMesh.renderOrder = 0;
+            scene.add(baseMesh);
+        }
+        if (highlight) {
+            const addedIndices = indicesOnlyAdded(payload.indices, payload.added);
+            if (addedIndices.length > 0) {
+                addedMesh = new THREE.Mesh(geometryFrom(payload.positions, addedIndices), addedMaterial);
+                addedMesh.renderOrder = 1;
+                scene.add(addedMesh);
+            }
+        }
+        if (payload.boundary && payload.boundary.length > 0) {
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.BufferAttribute(payload.boundary, 3));
+            boundaryLines = new THREE.LineSegments(geometry, lineMaterial);
+            boundaryLines.renderOrder = 2;
+            boundaryLines.visible = display.showBoundary;
+            scene.add(boundaryLines);
+        }
+    }
+
+    function applyDisplay() {
+        material.wireframe = display.wireframe;
+        material.flatShading = display.flat;
+        material.needsUpdate = true;
+        addedMaterial.flatShading = display.flat;
+        addedMaterial.needsUpdate = true;
+        if (boundaryLines) {
+            boundaryLines.visible = display.showBoundary;
+        }
+    }
+
+    return {
+        camera,
+        controls,
+        setMesh(next) {
+            payload = next;
+            rebuild();
+            applyDisplay();
+        },
+        setDisplay(next) {
+            const addedChanged = next.showAdded !== display.showAdded;
+            display.wireframe = next.wireframe;
+            display.flat = next.flat;
+            display.showBoundary = next.showBoundary;
+            display.showAdded = next.showAdded;
+            if (addedChanged) {
+                rebuild();
+            }
+            applyDisplay();
+        },
+        bounds() {
+            return payload && payload.indices.length > 0 ? box : null;
+        },
+        place(position, target) {
+            camera.position.copy(position);
+            camera.up.set(0, 0, 1);
+            controls.target.copy(target);
+            camera.lookAt(target);
+            camera.updateProjectionMatrix();
+            controls.update();
+        },
+        resize() {
+            const width = canvas.clientWidth;
+            const height = canvas.clientHeight;
+            if (width < 1 || height < 1) {
+                return;
+            }
+            const ratio = Math.min(window.devicePixelRatio || 1, 2);
+            if (renderer.getPixelRatio() !== ratio) {
+                renderer.setPixelRatio(ratio);
+            }
+            renderer.setSize(width, height, false);
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+        },
+        render() {
+            renderer.render(scene, camera);
+        },
+    };
+}

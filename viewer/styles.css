@@ -1,0 +1,224 @@
+:root {
+    color-scheme: dark;
+    --bg: #101318;
+    --panel: #181d25;
+    --panel-2: #202733;
+    --line: #313a48;
+    --text: #e8edf3;
+    --muted: #9aabbd;
+    --accent: #8eb6e0;
+    --added: #e3a008;
+    --boundary: #ff4d6d;
+    --error: #ff8d7a;
+    --viewport: #141a22;
+    font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+}
+
+body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+header {
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    align-items: flex-end;
+    padding: 16px 20px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+h1 {
+    margin: 0 0 4px;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+}
+
+h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.privacy {
+    margin: 0;
+    max-width: 760px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.actions, .toolbar, .pane-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+button, .file {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+button:hover, .file:hover, button:focus-visible, .file:focus-within {
+    border-color: var(--accent);
+    outline: none;
+}
+
+.file input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+}
+
+.toolbar {
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.toolbar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.hint {
+    color: var(--muted);
+}
+
+.swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    display: inline-block;
+}
+
+.swatch.boundary { background: var(--boundary); }
+.swatch.added { background: var(--added); }
+
+#status {
+    margin: 0;
+    padding: 6px 20px 0;
+    min-height: 1.3em;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+#status.error { color: var(--error); }
+
+main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px;
+}
+
+.pane, .report {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.report { border-right: 0; }
+
+.pane-bar {
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.meta {
+    margin: 0;
+    padding: 8px 12px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.4;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+canvas {
+    display: block;
+    flex: 1;
+    width: 100%;
+    min-height: 280px;
+    background: var(--viewport);
+    touch-action: none;
+}
+
+.pane.drag, .report.drag {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+#report-body {
+    overflow: auto;
+    padding-bottom: 12px;
+}
+
+dl {
+    margin: 0;
+    padding: 0 12px;
+}
+
+.stat {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+}
+
+dt { color: var(--muted); }
+dd {
+    margin: 0;
+    text-align: right;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+code {
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 0.95em;
+}
+
+@media (max-width: 980px) {
+    header { flex-direction: column; align-items: flex-start; }
+    main {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(360px, 55vh) minmax(360px, 55vh) auto;
+    }
+    .report { min-height: 240px; }
+}
+
+@media (min-width: 981px) {
+    body { height: 100vh; overflow: hidden; }
+}
