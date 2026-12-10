@@ -1,0 +1,40 @@
+#pragma once
+
+#include "meshready/halfedge_mesh.hpp"
+
+#include <string>
+
+namespace meshready {
+
+struct ImportedSoup {
+    TriangleSoup soup;
+    MeshFormat format = MeshFormat::StlAscii;
+};
+
+struct LoadedMesh {
+    HalfedgeMesh mesh;
+    MeshFormat format = MeshFormat::StlAscii;
+};
+
+const char* to_string(MeshFormat format);
+bool is_stl(MeshFormat format);
+
+// Format family comes from the .stl or .ply extension. ascii selects the text
+// encoding; otherwise the file is binary STL or binary little-endian PLY.
+// Throws std::runtime_error if the extension is not .stl or .ply.
+MeshFormat format_from_path(const std::string& path, bool ascii);
+
+// Read a triangle soup. STL corners are not welded; each triangle contributes
+// three vertices. PLY indices are the indices stored in the file.
+// Throws std::runtime_error on I/O and format errors.
+ImportedSoup read_mesh(const std::string& path);
+
+// Throws std::runtime_error on I/O errors, unsupported faces, or bad indices.
+void write_mesh(const std::string& path, const TriangleSoup& soup, MeshFormat format);
+
+// read_mesh, then build a half-edge mesh. STL is welded by exact position.
+// PLY is not welded, so a topological seam can keep two vertices that share
+// coordinates. Throws the same exceptions as read_mesh and from_soup.
+LoadedMesh load_mesh(const std::string& path);
+
+}  // namespace meshready

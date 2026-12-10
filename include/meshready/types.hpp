@@ -1,0 +1,61 @@
+#pragma once
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace meshready {
+
+struct Vec3 {
+    double x = 0;
+    double y = 0;
+    double z = 0;
+};
+
+inline bool operator==(const Vec3& a, const Vec3& b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+inline bool operator!=(const Vec3& a, const Vec3& b) { return !(a == b); }
+
+// Indexed triangle soup. STL import duplicates a vertex per corner; PLY import
+// keeps the file's vertex indices. HalfedgeMesh::from_soup welds STL vertices.
+struct TriangleSoup {
+    std::vector<Vec3> vertices;
+    std::vector<std::array<int, 3>> faces;
+};
+
+// Topology counts reported by the CLI and the JSON stats report.
+struct MeshStats {
+    int vertices = 0;
+    int faces = 0;
+    int edges = 0;
+    int boundary_loops = 0;
+    int components = 0;
+    int non_manifold_edges = 0;
+};
+
+inline bool operator==(const MeshStats& a, const MeshStats& b) {
+    return a.vertices == b.vertices && a.faces == b.faces && a.edges == b.edges &&
+           a.boundary_loops == b.boundary_loops && a.components == b.components &&
+           a.non_manifold_edges == b.non_manifold_edges;
+}
+
+inline bool operator!=(const MeshStats& a, const MeshStats& b) { return !(a == b); }
+
+// Undirected edge that is not a manifold interior edge and not a boundary edge.
+// v0 < v1. face_count is the number of incident triangles.
+struct NonManifoldEdge {
+    int v0 = -1;
+    int v1 = -1;
+    int face_count = 0;
+};
+
+enum class MeshFormat {
+    StlAscii,
+    StlBinary,
+    PlyAscii,
+    PlyBinaryLittleEndian,
+};
+
+}  // namespace meshready
