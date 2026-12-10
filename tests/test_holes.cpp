@@ -1,0 +1,452 @@
+#include "check.hpp"
+#include "synthetic.hpp"
+
+#include "meshready/halfedge_mesh.hpp"
+#include "meshready/repair.hpp"
+#include "meshready/report.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using meshready::HalfedgeMesh;
+using meshready::RepairReport;
+using meshready::TriangleSoup;
+using meshready::Vec3;
+
+void expect_loops(const HalfedgeMesh& mesh, std::vector<int> expected) {
+    std::vector<int> got = mesh.boundary_loop_lengths();
+    std::sort(got.begin(), got.end());
+    std::sort(expected.begin(), expected.end());
+    if (got != expected) {
+        std::cerr << "boundary loop lengths";
+        for (int length : got) {
+            std::cerr << ' ' << length;
+        }
+        std::cerr << " expected";
+        for (int length : expected) {
+            std::cerr << ' ' << length;
+        }
+        std::cerr << "\n";
+        for (const HalfedgeMesh::BoundaryLoop& loop : mesh.boundary_loops()) {
+            std::cerr << "  edges " << loop.vertices.size() << " perimeter " << loop.perimeter
+                      << " nonmanifold_edge " << loop.nonmanifold_edge << " nonmanifold_vertex "
+                      << loop.nonmanifold_vertex << "\n";
+        }
+        ++g_failures;
+    }
+}
+
+Vec3 face_normal(const TriangleSoup& soup, std::size_t face) {
+    const std::array<int, 3>& corners = soup.faces[face];
+    const Vec3& a = soup.vertices[static_cast<std::size_t>(corners[0])];
+    const Vec3& b = soup.vertices[static_cast<std::size_t>(corners[1])];
+    const Vec3& c = soup.vertices[static_cast<std::size_t>(corners[2])];
+    const double ux = b.x - a.x;
+    const double uy = b.y - a.y;
+    const double uz = b.z - a.z;
+    const double vx = c.x - a.x;
+    const double vy = c.y - a.y;
+    const double vz = c.z - a.z;
+    return Vec3{uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
+}
+
+double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+void expect_consistent_orientation(const TriangleSoup& soup) {
+    struct Directed {
+        int from = 0;
+        int to = 0;
+    };
+    std::vector<std::pair<std::uint64_t, Directed>> records;
+    records.reserve(soup.faces.size() * 3);
+    for (const std::array<int, 3>& face : soup.faces) {
+        for (int corner = 0; corner < 3; ++corner) {
+            const int from = face[static_cast<std::size_t>(corner)];
+            const int to = face[static_cast<std::size_t>((corner + 1) % 3)];
+            const int lo = std::min(from, to);
+            const int hi = std::max(from, to);
+            const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(lo)) << 32) |
+                                      static_cast<std::uint32_t>(hi);
+            records.push_back({key, Directed{from, to}});
+        }
+    }
+    std::sort(records.begin(), records.end(),
+              [](const std::pair<std::uint64_t, Directed>& left,
+                 const std::pair<std::uint64_t, Directed>& right) { return left.first < right.first; });
+    for (std::size_t index = 0; index < records.size();) {
+        std::size_t end = index + 1;
+        while (end < records.size() && records[end].first == records[index].first) {
+            ++end;
+        }
+        const std::size_t count = end - index;
+        if (count > 2) {
+            std::cerr << "edge used by more than two faces\n";
+            ++g_failures;
+        } else if (count == 2) {
+            const Directed& first = records[index].second;
+            const Directed& second = records[index + 1].second;
+            const bool opposite = first.from == second.to && first.to == second.from;
+            if (!opposite) {
+                std::cerr << "adjacent faces use an edge in the same direction\n";
+                ++g_failures;
+            }
+        }
+        index = end;
+    }
+}
+
+void expect_idempotent(HalfedgeMesh& mesh, int max_boundary_edges) {
+    const TriangleSoup before = mesh.to_soup();
+    const auto stats = mesh.stats();
+    const int skipped = mesh.skipped_degenerate_face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, max_boundary_edges);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(mesh.stats() == stats);
+    EXPECT_EQ(mesh.skipped_degenerate_face_count(), skipped);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT(after.vertices == before.vertices);
+    EXPECT(after.faces == before.faces);
+}
+
+struct CellSkip {
+    int i = 0;
+    int j = 0;
+    int which = 0;  // 0 = first triangle, 1 = second, 2 = both
+};
+
+TriangleSoup make_grid(int cells_x, int cells_y, const std::vector<CellSkip>& skips) {
+    TriangleSoup soup;
+    for (int j = 0; j <= cells_y; ++j) {
+        for (int i = 0; i <= cells_x; ++i) {
+            soup.vertices.push_back(Vec3{static_cast<double>(i), static_cast<double>(j), 0});
+        }
+    }
+    const auto index_of = [cells_x](int i, int j) { return j * (cells_x + 1) + i; };
+    const auto skipped = [&](int i, int j, int which) {
+        for (const CellSkip& skip : skips) {
+            if (skip.i == i && skip.j == j && (skip.which == which || skip.which == 2)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (int j = 0; j < cells_y; ++j) {
+        for (int i = 0; i < cells_x; ++i) {
+            const int v00 = index_of(i, j);
+            const int v10 = index_of(i + 1, j);
+            const int v01 = index_of(i, j + 1);
+            const int v11 = index_of(i + 1, j + 1);
+            if (!skipped(i, j, 0)) {
+                soup.faces.push_back({v00, v10, v11});
+            }
+            if (!skipped(i, j, 1)) {
+                soup.faces.push_back({v00, v11, v01});
+            }
+        }
+    }
+    return soup;
+}
+
+bool reason_is(const RepairReport& report, int edge_count, const char* reason) {
+    for (const meshready::SkippedBoundary& skipped : report.skipped) {
+        if (skipped.edge_count == edge_count && skipped.reason == reason) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void test_open_cube_hole_closes() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube(), false);
+    expect_loops(mesh, {4});
+    const TriangleSoup before = mesh.to_soup();
+    const RepairReport report = meshready::fill_small_holes(mesh, 4);
+    EXPECT_EQ(report.boundary_loops_found, 1);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.holes_skipped, 0);
+    EXPECT_EQ(report.faces_added, 2);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(!report.largest_boundary_preserved);
+    EXPECT_EQ(mesh.boundary_loop_count(), 0);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.face_count(), 12);
+    EXPECT_EQ(mesh.vertex_count(), 8);
+    EXPECT_EQ(mesh.edge_count(), 18);
+    EXPECT_EQ(mesh.component_count(), 1);
+    EXPECT_EQ(mesh.vertex_count() - mesh.edge_count() + mesh.face_count(), 2);
+
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT(after.vertices == before.vertices);
+    EXPECT_EQ(after.faces.size(), before.faces.size() + 2);
+    for (std::size_t face = 0; face < before.faces.size(); ++face) {
+        EXPECT(after.faces[face] == before.faces[face]);
+    }
+    int caps = 0;
+    for (std::size_t face = before.faces.size(); face < after.faces.size(); ++face) {
+        const Vec3 normal = face_normal(after, face);
+        EXPECT(normal.z > 0.5);
+        ++caps;
+    }
+    EXPECT_EQ(caps, 2);
+    expect_consistent_orientation(after);
+    expect_idempotent(mesh, 4);
+    expect_idempotent(mesh, 1000);
+}
+
+void test_threshold_keeps_a_larger_hole() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube(), false);
+    const TriangleSoup before = mesh.to_soup();
+    const RepairReport report = meshready::fill_small_holes(mesh, 3);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT(reason_is(report, 4, "exceeds max_boundary_edges"));
+    expect_loops(mesh, {4});
+    EXPECT(mesh.to_soup().faces == before.faces);
+    expect_idempotent(mesh, 3);
+}
+
+void test_grid_keeps_the_outer_boundary() {
+    const TriangleSoup soup = make_grid(5, 5, {{1, 1, 0}, {3, 3, 0}});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {3, 3, 20});
+    const int faces_before = mesh.face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(report.boundary_loops_found, 3);
+    EXPECT_EQ(report.holes_filled, 2);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT_EQ(report.faces_added, 2);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT(reason_is(report, 20, "largest boundary preserved"));
+    EXPECT_EQ(report.holes_filled + report.holes_skipped, report.boundary_loops_found);
+    expect_loops(mesh, {20});
+    EXPECT_EQ(mesh.face_count(), faces_before + 2);
+    EXPECT_EQ(mesh.vertex_count(), 36);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+    const TriangleSoup after = mesh.to_soup();
+    expect_consistent_orientation(after);
+    for (std::size_t face = static_cast<std::size_t>(faces_before); face < after.faces.size(); ++face) {
+        EXPECT(face_normal(after, face).z > 0.5);
+    }
+    expect_idempotent(mesh, 8);
+
+    HalfedgeMesh again = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport wide = meshready::fill_small_holes(again, 1000);
+    EXPECT_EQ(wide.holes_filled, 2);
+    EXPECT(wide.largest_boundary_preserved);
+    expect_loops(again, {20});
+    EXPECT_EQ(again.non_manifold_edge_count(), 0);
+}
+
+void test_oversized_interior_hole_stays_open() {
+    std::vector<CellSkip> skips = {{1, 1, 2}, {2, 1, 2}, {1, 2, 2}, {2, 2, 2}, {4, 4, 0}};
+    const TriangleSoup soup = make_grid(6, 6, skips);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {3, 8, 24});
+    const RepairReport report = meshready::fill_small_holes(mesh, 4);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 1);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT_EQ(report.holes_skipped, 2);
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT(reason_is(report, 24, "largest boundary preserved"));
+    EXPECT(reason_is(report, 8, "exceeds max_boundary_edges"));
+    expect_loops(mesh, {8, 24});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    expect_consistent_orientation(mesh.to_soup());
+    expect_idempotent(mesh, 4);
+}
+
+void test_orientation_of_a_single_triangle_cap() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_single_triangle(), false);
+    const TriangleSoup before = mesh.to_soup();
+    const RepairReport report = meshready::fill_small_holes(mesh, 3);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 1);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT_EQ(mesh.boundary_loop_count(), 0);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.face_count(), 2);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT(face_normal(before, 0).z > 0.5);
+    EXPECT(face_normal(after, 1).z < -0.5);
+    EXPECT(dot(face_normal(after, 0), face_normal(after, 1)) < -0.5);
+    expect_consistent_orientation(after);
+    expect_idempotent(mesh, 3);
+}
+
+void test_nonmanifold_loops_are_skipped() {
+    TriangleSoup edge_touch = make_open_cube();
+    edge_touch.vertices.push_back(Vec3{-1, -1, 2});
+    edge_touch.vertices.push_back(Vec3{-1, 0, 2});
+    edge_touch.vertices.push_back(Vec3{-2, -1, 2});
+    edge_touch.vertices.push_back(Vec3{-1, -2, 2});
+    edge_touch.faces.push_back({4, 8, 9});
+    edge_touch.faces.push_back({4, 8, 10});
+    edge_touch.faces.push_back({4, 8, 11});
+    HalfedgeMesh edged = HalfedgeMesh::from_soup(edge_touch, false);
+    const int edged_faces = edged.face_count();
+    const RepairReport edge_report = meshready::fill_small_holes(edged, 32);
+    EXPECT_EQ(edge_report.holes_filled, 0);
+    EXPECT_EQ(edge_report.faces_added, 0);
+    EXPECT(edge_report.holes_skipped >= 1);
+    EXPECT(reason_is(edge_report, 4, "touches non-manifold edge"));
+    EXPECT_EQ(edged.face_count(), edged_faces);
+    EXPECT(edged.to_soup().faces == edge_touch.faces);
+
+    TriangleSoup vertex_touch = make_open_cube();
+    vertex_touch.vertices.push_back(Vec3{-1, 0, 1});
+    vertex_touch.vertices.push_back(Vec3{-1, -1, 1});
+    vertex_touch.faces.push_back({4, 8, 9});
+    HalfedgeMesh vertexed = HalfedgeMesh::from_soup(vertex_touch, false);
+    expect_loops(vertexed, {3, 4});
+    const RepairReport vertex_report = meshready::fill_small_holes(vertexed, 32);
+    EXPECT_EQ(vertex_report.boundary_loops_found, 2);
+    EXPECT_EQ(vertex_report.holes_filled, 0);
+    EXPECT_EQ(vertex_report.faces_added, 0);
+    EXPECT_EQ(vertex_report.holes_skipped, 2);
+    EXPECT(reason_is(vertex_report, 4, "touches non-manifold vertex"));
+    EXPECT(reason_is(vertex_report, 3, "touches non-manifold vertex"));
+    EXPECT(vertex_report.largest_boundary_preserved);
+    EXPECT(vertexed.to_soup().faces == vertex_touch.faces);
+}
+
+void test_perimeter_tie_break() {
+    TriangleSoup soup;
+    soup.vertices = {
+        {0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0},
+    };
+    soup.faces = {{0, 1, 2}, {3, 4, 5}};
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {3, 3});
+    const RepairReport report = meshready::fill_small_holes(mesh, 10);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 1);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT(reason_is(report, 3, "largest boundary preserved"));
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    expect_consistent_orientation(mesh.to_soup());
+
+    int large_faces = 0;
+    int small_faces = 0;
+    for (const std::array<int, 3>& face : mesh.to_soup().faces) {
+        const bool large = face[0] <= 2 && face[1] <= 2 && face[2] <= 2;
+        const bool small = face[0] >= 3 && face[1] >= 3 && face[2] >= 3;
+        large_faces += large ? 1 : 0;
+        small_faces += small ? 1 : 0;
+    }
+    EXPECT_EQ(large_faces, 1);
+    EXPECT_EQ(small_faces, 2);
+}
+
+void test_collinear_hole_uses_fan_fallback() {
+    // Three distinct collinear vertices have no area, so the dynamic program
+    // rejects every triangle and the fan inserts the opposite face.
+    TriangleSoup soup;
+    soup.vertices = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+    soup.faces = {{0, 1, 2}};
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 1);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT_EQ(mesh.boundary_loop_count(), 0);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.face_count(), 2);
+    expect_consistent_orientation(mesh.to_soup());
+    expect_idempotent(mesh, 8);
+}
+
+void test_closed_mesh_and_degenerate_count() {
+    HalfedgeMesh closed = HalfedgeMesh::from_soup(make_tetrahedron(), false);
+    const RepairReport report = meshready::fill_small_holes(closed, 32);
+    EXPECT_EQ(report.boundary_loops_found, 0);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(!report.largest_boundary_preserved);
+    EXPECT_EQ(closed.face_count(), 4);
+    expect_idempotent(closed, 32);
+
+    TriangleSoup soup = make_open_cube();
+    soup.faces.push_back({0, 0, 1});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    EXPECT_EQ(mesh.skipped_degenerate_face_count(), 1);
+    const RepairReport filled = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(filled.holes_filled, 1);
+    EXPECT_EQ(mesh.boundary_loop_count(), 0);
+    EXPECT_EQ(mesh.skipped_degenerate_face_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+}
+
+void test_report_json() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube(), false);
+    meshready::StatsReport stats;
+    stats.input_path = "in.stl";
+    stats.output_path = "out.stl";
+    stats.input_format = "stl_ascii";
+    stats.output_format = "stl_binary";
+    stats.fill_holes_applied = true;
+    stats.fill_holes = meshready::fill_small_holes(mesh, 32);
+    stats.stats = mesh.stats();
+    stats.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "meshready-hole-report.json";
+    meshready::write_stats_report(path.string(), stats);
+    std::ifstream input(path);
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    const std::string text = buffer.str();
+    EXPECT(text.find("\"status\": \"applied\"") != std::string::npos);
+    EXPECT(text.find("\"max_boundary_edges\": 32") != std::string::npos);
+    EXPECT(text.find("\"boundary_loops_found\": 1") != std::string::npos);
+    EXPECT(text.find("\"holes_filled\": 1") != std::string::npos);
+    EXPECT(text.find("\"holes_skipped\": 0") != std::string::npos);
+    EXPECT(text.find("\"faces_added\": 2") != std::string::npos);
+    EXPECT(text.find("\"vertices_added\": 0") != std::string::npos);
+    EXPECT(text.find("\"largest_boundary_preserved\": false") != std::string::npos);
+    EXPECT(text.find("\"skipped\": []") != std::string::npos);
+    EXPECT(text.find("\"boundary_loops\": 0") != std::string::npos);
+    EXPECT(text.find("\"remove_small_components\": \"stub\"") != std::string::npos);
+    EXPECT(text.find("\"fix_non_manifold\": \"stub\"") != std::string::npos);
+}
+
+}  // namespace
+
+int main() {
+    test_open_cube_hole_closes();
+    test_threshold_keeps_a_larger_hole();
+    test_grid_keeps_the_outer_boundary();
+    test_oversized_interior_hole_stays_open();
+    test_orientation_of_a_single_triangle_cap();
+    test_nonmanifold_loops_are_skipped();
+    test_perimeter_tie_break();
+    test_collinear_hole_uses_fan_fallback();
+    test_closed_mesh_and_degenerate_count();
+    test_report_json();
+    if (g_failures != 0) {
+        std::cerr << g_failures << " assertion(s) failed\n";
+        return 1;
+    }
+    return 0;
+}

@@ -3,6 +3,7 @@
 #include "meshready/report.hpp"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,17 +14,30 @@ void print_usage(std::ostream& out) {
     out << "meshready: triangle mesh repair\n"
            "\n"
            "Usage:\n"
-           "  meshready <input> -o <output> [--report <report.json>] [--ascii]\n"
+           "  meshready <input> -o <output> [--fill-holes <max_boundary_edges>]\n"
+           "            [--report <report.json>] [--ascii]\n"
            "  meshready -h\n"
            "\n"
-           "Reads an STL or PLY triangle mesh, prints topology stats, and writes\n"
-           "the mesh. Repair operations are not implemented yet and do not change\n"
-           "the mesh.\n"
+           "Reads an STL or PLY triangle mesh, optionally fills small holes, prints\n"
+           "topology stats for the mesh that is written, and writes that mesh.\n"
+           "Removing small components and fixing non-manifold edges are not\n"
+           "implemented yet and do not change the mesh.\n"
            "\n"
-           "  -o, --output <path>   Output mesh path (.stl or .ply)\n"
-           "  --report <path>       Write a JSON file of the topology stats\n"
-           "  --ascii               Write ASCII STL or ASCII PLY (binary is the default)\n"
-           "  -h, --help            Show this help\n"
+           "  -o, --output <path>              Output mesh path (.stl or .ply)\n"
+           "  --fill-holes <max_boundary_edges>\n"
+           "                                   Fill boundary loops of at most this\n"
+           "                                   many edges. Off unless this flag is\n"
+           "                                   set. 32 is a starting value for small\n"
+           "                                   holes. When the mesh has more than one\n"
+           "                                   boundary, the largest loop is kept, so\n"
+           "                                   an open surface is not forced shut.\n"
+           "                                   Loops that touch non-manifold vertices\n"
+           "                                   or edges are skipped. Keep the value\n"
+           "                                   below the outer boundary length.\n"
+           "  --report <path>                  Write a JSON file of the topology stats\n"
+           "  --ascii                          Write ASCII STL or ASCII PLY\n"
+           "                                   (binary is the default)\n"
+           "  -h, --help                       Show this help\n"
            "\n"
            "The output format follows the output extension. STL vertices that share\n"
            "an exact position are welded. PLY vertex indices are kept as stored.\n";
@@ -38,14 +52,36 @@ std::string require_value(const std::vector<std::string>& args, std::size_t& ind
     return args[index];
 }
 
+int require_non_negative_int(const std::vector<std::string>& args, std::size_t& index,
+                             const std::string& flag) {
+    const std::string text = require_value(args, index, flag);
+    if (text.empty() || text[0] == '-') {
+        throw std::runtime_error(flag + " expects a non-negative integer");
+    }
+    long long value = 0;
+    for (char character : text) {
+        if (character < '0' || character > '9') {
+            throw std::runtime_error(flag + " expects a non-negative integer");
+        }
+        value = value * 10 + (character - '0');
+        if (value > std::numeric_limits<int>::max()) {
+            throw std::runtime_error(flag + " is out of range");
+        }
+    }
+    return static_cast<int>(value);
+}
+
 int run(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
     std::string input;
     std::string output;
     std::string report_path;
     bool ascii = false;
+    bool fill_holes = false;
+    int max_boundary_edges = 0;
     bool saw_output = false;
     bool saw_report = false;
+    bool saw_fill = false;
 
     for (std::size_t index = 0; index < args.size(); ++index) {
         const std::string& arg = args[index];
@@ -73,6 +109,15 @@ int run(int argc, char** argv) {
             ascii = true;
             continue;
         }
+        if (arg == "--fill-holes") {
+            if (saw_fill) {
+                throw std::runtime_error("fill-holes given more than once");
+            }
+            max_boundary_edges = require_non_negative_int(args, index, arg);
+            fill_holes = true;
+            saw_fill = true;
+            continue;
+        }
         if (!arg.empty() && arg[0] == '-') {
             throw std::runtime_error("unknown option " + arg);
         }
@@ -89,8 +134,14 @@ int run(int argc, char** argv) {
 
     const meshready::LoadedMesh loaded = meshready::load_mesh(input);
     meshready::HalfedgeMesh mesh = loaded.mesh;
-    const meshready::MeshStats stats = mesh.stats();
+    meshready::RepairReport fill_report;
+    if (fill_holes) {
+        fill_report = meshready::fill_small_holes(mesh, max_boundary_edges);
+    }
+    (void)meshready::remove_small_components(mesh, 0, false);
+    (void)meshready::fix_non_manifold(mesh);
 
+    const meshready::MeshStats stats = mesh.stats();
     std::cout << "input_format: " << meshready::to_string(loaded.format) << "\n";
     std::cout << "vertices: " << stats.vertices << "\n";
     std::cout << "faces: " << stats.faces << "\n";
@@ -99,12 +150,22 @@ int run(int argc, char** argv) {
     std::cout << "components: " << stats.components << "\n";
     std::cout << "non_manifold_edges: " << stats.non_manifold_edges << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
-
-    // Stubs. Thresholds are not applied until the repair passes exist.
-    (void)meshready::fill_small_holes(mesh, 0);
-    (void)meshready::remove_small_components(mesh, 0, false);
-    (void)meshready::fix_non_manifold(mesh);
-    std::cout << "repairs: unchanged (not implemented)\n";
+    if (!fill_holes) {
+        std::cout << "fill_holes: off\n";
+    } else {
+        std::cout << "fill_holes: applied\n";
+        std::cout << "fill_holes_max_boundary_edges: " << fill_report.max_boundary_edges << "\n";
+        std::cout << "boundary_loops_found: " << fill_report.boundary_loops_found << "\n";
+        std::cout << "holes_filled: " << fill_report.holes_filled << "\n";
+        std::cout << "holes_skipped: " << fill_report.holes_skipped << "\n";
+        std::cout << "faces_added: " << fill_report.faces_added << "\n";
+        std::cout << "vertices_added: " << fill_report.vertices_added << "\n";
+        std::cout << "largest_boundary_preserved: "
+                  << (fill_report.largest_boundary_preserved ? "yes" : "no") << "\n";
+        for (const meshready::SkippedBoundary& skipped : fill_report.skipped) {
+            std::cout << "skipped_boundary: " << skipped.edge_count << " " << skipped.reason << "\n";
+        }
+    }
 
     const meshready::MeshFormat output_format = meshready::format_from_path(output, ascii);
     meshready::write_mesh(output, mesh.to_soup(), output_format);
@@ -119,6 +180,8 @@ int run(int argc, char** argv) {
         report.output_format = meshready::to_string(output_format);
         report.stats = stats;
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
+        report.fill_holes_applied = fill_holes;
+        report.fill_holes = fill_report;
         meshready::write_stats_report(report_path, report);
         std::cout << "report: " << report_path << "\n";
     }

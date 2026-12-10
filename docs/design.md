@@ -1,6 +1,6 @@
 # Design
 
-MeshReady repairs triangle meshes from STL and PLY files. This document describes the skeleton: what is implemented, how the topology queries are defined, and what the repair stubs are meant to become.
+MeshReady repairs triangle meshes from STL and PLY files. This document describes what is implemented, how the topology queries are defined, and what the remaining repair stubs are meant to become.
 
 ## What this version does
 
@@ -15,9 +15,10 @@ Implemented:
 - a CLI that loads a mesh, prints those statistics, and writes it out
 - a hand-written JSON stats report
 
+Hole filling is implemented. See `docs/hole-filling.md`.
+
 Not implemented yet (the functions exist and return without changing the mesh):
 
-- `fill_small_holes(max_boundary_edges)`
 - `remove_small_components(min_faces, keep_largest)`
 - `fix_non_manifold()`
 
@@ -66,13 +67,17 @@ The ASCII PLY writer stores coordinates as `double` so a text round-trip keeps t
 
 ## Repair policy
 
-The stubs document the behavior the next changes should implement.
-
-Hole filling is for open surfaces. Intraoral scans are one example: the scan is not a closed solid, and the outer silhouette is a real boundary.
+Hole filling is for open surfaces. Intraoral scans are one example: the scan is not a closed solid, and the outer silhouette is a real boundary. The algorithm is in `docs/hole-filling.md`.
 
 - Fill a boundary loop only when its edge count is at most `max_boundary_edges`.
-- Always keep the longest boundary loop.
-- Do not add faces merely to force a watertight mesh.
+- When two or more loops exist, keep the largest (edge count, then perimeter) unfilled.
+- A lone loop within the threshold is filled. That closes one small hole in an otherwise closed mesh.
+- Skip loops that touch a non-manifold edge or vertex.
+- Do not add faces merely to force every open surface to be watertight.
+
+The triangulation is a minimum-area, dihedral-weighted dynamic program in the style of Liepa 2003, with a fan when that program cannot cover the polygon. Refinement and fairing of new interior vertices are not implemented.
+
+The other two passes are still stubs. Their intended behavior:
 
 Component removal drops scanner-noise specks:
 
