@@ -67,7 +67,38 @@ void write_stats_report(const std::string& path, const StatsReport& report) {
     out << "  \"non_manifold_edges\": " << report.stats.non_manifold_edges << ",\n";
     out << "  \"degenerate_faces_skipped\": " << report.degenerate_faces_skipped << ",\n";
     out << "  \"repairs\": {\n";
-    out << "    \"fill_small_holes\": \"stub\",\n";
+    if (!report.fill_holes_applied) {
+        out << "    \"fill_small_holes\": \"off\",\n";
+    } else {
+        const RepairReport& fill = report.fill_holes;
+        out << "    \"fill_small_holes\": {\n";
+        out << "      \"status\": \"applied\",\n";
+        out << "      \"max_boundary_edges\": " << fill.max_boundary_edges << ",\n";
+        out << "      \"boundary_loops_found\": " << fill.boundary_loops_found << ",\n";
+        out << "      \"holes_filled\": " << fill.holes_filled << ",\n";
+        out << "      \"holes_skipped\": " << fill.holes_skipped << ",\n";
+        out << "      \"faces_added\": " << fill.faces_added << ",\n";
+        out << "      \"vertices_added\": " << fill.vertices_added << ",\n";
+        out << "      \"largest_boundary_preserved\": "
+            << (fill.largest_boundary_preserved ? "true" : "false") << ",\n";
+        out << "      \"skipped\": [";
+        if (fill.skipped.empty()) {
+            out << "]\n";
+        } else {
+            out << "\n";
+            for (std::size_t index = 0; index < fill.skipped.size(); ++index) {
+                const SkippedBoundary& skipped = fill.skipped[index];
+                out << "        {\"edge_count\": " << skipped.edge_count << ", \"reason\": \""
+                    << json_escape(skipped.reason) << "\"}";
+                if (index + 1 != fill.skipped.size()) {
+                    out << ",";
+                }
+                out << "\n";
+            }
+            out << "      ]\n";
+        }
+        out << "    },\n";
+    }
     out << "    \"remove_small_components\": \"stub\",\n";
     out << "    \"fix_non_manifold\": \"stub\"\n";
     out << "  }\n";

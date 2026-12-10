@@ -7,9 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 function(meshready_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4)
+    target_compile_options(${target} PRIVATE /W4 /WX)
   else()
-    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
   endif()
 endfunction()
 
@@ -43,6 +43,7 @@ endfunction()
 
 meshready_test(test_topology tests/test_topology.cpp)
 meshready_test(test_io tests/test_io.cpp)
+meshready_test(test_holes tests/test_holes.cpp)
 
 add_test(
   NAME cli_tetrahedron
@@ -74,3 +75,17 @@ add_test(
           -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_ascii.stl
           --ascii)
 set_tests_properties(cli_ascii_flag PROPERTIES PASS_REGULAR_EXPRESSION "output_format: stl_ascii")
+
+add_test(
+  NAME cli_fill_holes_closed
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_filled.stl
+          --fill-holes 32
+          --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fill_report.json)
+set_tests_properties(cli_fill_holes_closed PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+
+add_test(
+  NAME cli_help_fill_holes
+  COMMAND meshready --help)
+set_tests_properties(cli_help_fill_holes PROPERTIES PASS_REGULAR_EXPRESSION "--fill-holes")

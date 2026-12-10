@@ -11,21 +11,25 @@ The repair pipeline is:
 - fix non-manifold edges
 - write a repair report
 
-This version loads a mesh, prints topology statistics, and writes the mesh back out. `fill_small_holes`, `remove_small_components`, and `fix_non_manifold` are present as stubs and do not modify the mesh yet. The optional JSON report records the statistics and marks those repairs as stubs.
+This version loads a mesh, can fill small holes, prints topology statistics for the mesh it writes, and writes that mesh. `remove_small_components` and `fix_non_manifold` are still stubs and do not modify the mesh. The optional JSON report records the statistics. Hole filling is `off` unless `--fill-holes` is set; the other two repairs are marked as stubs.
 
 ## Open surfaces
 
 Some inputs, including intraoral scans, are open surfaces. Hole filling is intentionally conservative:
 
-- only small holes are filled
-- the largest boundary loop is kept
-- the mesh is never forced to be watertight
+- only loops of at most `--fill-holes` edges are filled
+- when the mesh has more than one boundary, the largest loop is kept (most edges, then the longer perimeter)
+- a single loop within the threshold is filled, which closes a small hole in an otherwise closed surface
+- loops that touch non-manifold vertices or edges are skipped
+- the mesh is not forced watertight just because an outer boundary is the longest loop
+
+`docs/hole-filling.md` describes the triangulation. A useful threshold for small holes is 32 boundary edges. Keep it below the outer boundary length of an open surface so a later run does not close that boundary.
 
 ## Design
 
 All mesh code is hand-written: the half-edge data structure, STL and PLY reading and writing, and the repair algorithms. MeshReady depends only on the C++17 standard library. There is no third-party mesh library.
 
-`docs/design.md` describes the half-edge model, how statistics are defined, and the intended repair behavior.
+`docs/design.md` describes the half-edge model, how statistics are defined, and the repair behavior. `docs/hole-filling.md` describes small-hole filling.
 
 ## Build
 
@@ -37,7 +41,7 @@ cmake --build build
 cd build && ctest --output-on-failure
 ```
 
-Warnings are enabled (`-Wall -Wextra` on GCC and Clang, `/W4` on MSVC).
+Warnings are errors (`-Wall -Wextra -Werror` on GCC and Clang, `/W4 /WX` on MSVC).
 
 ## Usage
 
@@ -45,7 +49,10 @@ Warnings are enabled (`-Wall -Wextra` on GCC and Clang, `/W4` on MSVC).
 meshready input.stl -o output.stl
 meshready input.ply -o output.ply --ascii
 meshready input.stl -o output.stl --report report.json
+meshready input.stl -o output.stl --fill-holes 32 --report report.json
 ```
+
+`--fill-holes` is off by default. `32` fills holes of up to 32 boundary edges and leaves longer boundaries unchanged.
 
 Supported formats:
 

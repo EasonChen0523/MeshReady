@@ -2,12 +2,30 @@
 
 #include "meshready/halfedge_mesh.hpp"
 
+#include <string>
+#include <vector>
+
 namespace meshready {
 
-// Result of one repair pass. The skeleton stubs leave every counter at zero.
+// One boundary loop that was not filled.
+struct SkippedBoundary {
+    int edge_count = 0;
+    std::string reason;
+};
+
+// Result of one repair pass. Component removal and non-manifold repair still
+// leave their counters at zero.
 struct RepairReport {
+    int max_boundary_edges = 0;
+    int boundary_loops_found = 0;
     int holes_filled = 0;
+    int holes_skipped = 0;
     int faces_added = 0;
+    int vertices_added = 0;
+    // True when a largest loop was present and left in the mesh.
+    bool largest_boundary_preserved = false;
+    std::vector<SkippedBoundary> skipped;
+
     int components_removed = 0;
     int faces_removed = 0;
     int non_manifold_edges_fixed = 0;
@@ -15,14 +33,25 @@ struct RepairReport {
 
 // Fill boundary loops that have at most max_boundary_edges edges.
 //
-// TODO(repair): Open surfaces must stay open. When this is implemented:
-//   - do not fill the longest boundary loop (keep the largest boundary)
-//   - do not add faces only to make the mesh watertight
-//   - leave loops longer than max_boundary_edges unchanged
-//   - update half-edge connectivity
-//   - set holes_filled and faces_added
-// Intraoral scans are one example of an open surface this policy is for.
-// This stub does not modify the mesh.
+// Closed loops are found with the half-edge walk. The largest loop (most
+// edges, then the longer perimeter) is kept whenever the mesh has two or more
+// loops, so an open surface is not forced watertight. A lone loop is a hole
+// in an otherwise closed surface and is filled when it is small enough.
+// Loops that touch a non-manifold edge or vertex are skipped.
+//
+// Each filled loop is reversed to match the winding of the neighboring faces
+// and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted
+// dynamic program. A fan is used when that program cannot cover the polygon.
+//
+// TODO(repair): Liepa 2003 also refines new triangles to the surrounding edge
+// length and fairs only the new interior vertices. This pass does neither, so
+// vertices_added stays 0 and existing vertices are not moved.
+//
+// Running the fill again adds nothing once every remaining loop is longer
+// than max_boundary_edges, or the mesh is closed. If every loop is within the
+// threshold and more than one loop exists, the first call keeps the largest
+// and a later call sees one in-threshold loop and fills it. Choose a threshold
+// below the outer boundary to keep an open surface open across repeated runs.
 RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges);
 
 // Remove small connected components.

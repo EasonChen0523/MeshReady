@@ -58,7 +58,11 @@ bool HalfedgeMesh::opposite_halfedges(int a, int b) const {
            halfedges_[static_cast<std::size_t>(b)].vertex == destination(a);
 }
 
-HalfedgeMesh HalfedgeMesh::from_soup(const TriangleSoup& soup, bool weld_exact_positions) {
+HalfedgeMesh HalfedgeMesh::from_soup(const TriangleSoup& soup, bool weld_exact_positions,
+                                     int skipped_degenerate_faces) {
+    if (skipped_degenerate_faces < 0) {
+        throw std::invalid_argument("negative skipped degenerate face count");
+    }
     if (soup.vertices.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         soup.faces.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("mesh exceeds the index range of this build");
@@ -178,6 +182,12 @@ HalfedgeMesh HalfedgeMesh::from_soup(const TriangleSoup& soup, bool weld_exact_p
         mesh.edges_.push_back(std::move(edge));
     }
 
+    if (mesh.skipped_degenerate_faces_ >
+        std::numeric_limits<int>::max() - skipped_degenerate_faces) {
+        throw std::invalid_argument("skipped degenerate face count overflows");
+    }
+    mesh.skipped_degenerate_faces_ += skipped_degenerate_faces;
+
     mesh.validate();
     return mesh;
 }
@@ -248,8 +258,130 @@ int HalfedgeMesh::next_boundary_halfedge(int halfedge) const {
     return -1;
 }
 
+Vec3 HalfedgeMesh::face_normal_at(int halfedge) const {
+    const int h0 = halfedge;
+    const int h1 = halfedges_[static_cast<std::size_t>(h0)].next;
+    const int h2 = halfedges_[static_cast<std::size_t>(h1)].next;
+    const Vertex& a = vertices_[static_cast<std::size_t>(halfedges_[static_cast<std::size_t>(h0)].vertex)];
+    const Vertex& b = vertices_[static_cast<std::size_t>(halfedges_[static_cast<std::size_t>(h1)].vertex)];
+    const Vertex& c = vertices_[static_cast<std::size_t>(halfedges_[static_cast<std::size_t>(h2)].vertex)];
+    const double ux = b.x - a.x;
+    const double uy = b.y - a.y;
+    const double uz = b.z - a.z;
+    const double vx = c.x - a.x;
+    const double vy = c.y - a.y;
+    const double vz = c.z - a.z;
+    double nx = uy * vz - uz * vy;
+    double ny = uz * vx - ux * vz;
+    double nz = ux * vy - uy * vx;
+    const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (length < 1e-18) {
+        return Vec3{0, 0, 0};
+    }
+    return Vec3{nx / length, ny / length, nz / length};
+}
+
 std::vector<int> HalfedgeMesh::boundary_loop_lengths() const {
+    const std::vector<BoundaryLoop> loops = boundary_loops();
+    std::vector<int> lengths;
+    lengths.reserve(loops.size());
+    for (const BoundaryLoop& loop : loops) {
+        lengths.push_back(static_cast<int>(loop.vertices.size()));
+    }
+    return lengths;
+}
+
+std::vector<HalfedgeMesh::BoundaryLoop> HalfedgeMesh::boundary_loops() const {
+    const int vertex_n = static_cast<int>(vertices_.size());
     const int halfedge_count = static_cast<int>(halfedges_.size());
+    const int face_n = static_cast<int>(faces_.size());
+
+    std::vector<int> boundary_degree(static_cast<std::size_t>(vertex_n), 0);
+    std::vector<char> nonmanifold_edge_vertex(static_cast<std::size_t>(vertex_n), 0);
+    for (const Edge& edge : edges_) {
+        if (edge.non_manifold) {
+            nonmanifold_edge_vertex[static_cast<std::size_t>(edge.v0)] = 1;
+            nonmanifold_edge_vertex[static_cast<std::size_t>(edge.v1)] = 1;
+        }
+        if (edge.face_count == 1 && !edge.non_manifold && !edge.halfedges.empty()) {
+            const int halfedge = edge.halfedges[0];
+            const int origin = halfedges_[static_cast<std::size_t>(halfedge)].vertex;
+            const int end = destination(halfedge);
+            ++boundary_degree[static_cast<std::size_t>(origin)];
+            ++boundary_degree[static_cast<std::size_t>(end)];
+        }
+    }
+
+    std::vector<std::vector<int>> outgoing(static_cast<std::size_t>(vertex_n));
+    for (int halfedge = 0; halfedge < halfedge_count; ++halfedge) {
+        const int origin = halfedges_[static_cast<std::size_t>(halfedge)].vertex;
+        if (origin >= 0 && origin < vertex_n) {
+            outgoing[static_cast<std::size_t>(origin)].push_back(halfedge);
+        }
+    }
+
+    std::vector<int> seen_stamp(static_cast<std::size_t>(std::max(face_n, 0)), 0);
+    std::vector<int> umbrella_count(static_cast<std::size_t>(vertex_n), 0);
+    int epoch = 1;
+    auto step_forward = [this](int halfedge) {
+        const int twin = halfedges_[static_cast<std::size_t>(halfedge)].twin;
+        if (twin < 0) {
+            return -1;
+        }
+        return halfedges_[static_cast<std::size_t>(twin)].next;
+    };
+    auto step_backward = [this](int halfedge) {
+        const int previous = halfedges_[static_cast<std::size_t>(halfedge)].prev;
+        const int twin = halfedges_[static_cast<std::size_t>(previous)].twin;
+        if (twin < 0) {
+            return -1;
+        }
+        return twin;
+    };
+    for (int vertex = 0; vertex < vertex_n; ++vertex) {
+        const std::vector<int>& starts = outgoing[static_cast<std::size_t>(vertex)];
+        if (starts.empty()) {
+            continue;
+        }
+        if (epoch == std::numeric_limits<int>::max()) {
+            std::fill(seen_stamp.begin(), seen_stamp.end(), 0);
+            epoch = 1;
+        }
+        const int stamp = epoch++;
+        int umbrellas = 0;
+        for (int start : starts) {
+            const int start_face = halfedges_[static_cast<std::size_t>(start)].face;
+            if (start_face < 0 || start_face >= face_n ||
+                seen_stamp[static_cast<std::size_t>(start_face)] == stamp) {
+                continue;
+            }
+            ++umbrellas;
+            seen_stamp[static_cast<std::size_t>(start_face)] = stamp;
+            const auto walk = [&](int first, bool forward) {
+                int current = first;
+                for (int step = 0; step < halfedge_count; ++step) {
+                    const int next = forward ? step_forward(current) : step_backward(current);
+                    if (next < 0 || next == first || next >= halfedge_count) {
+                        return;
+                    }
+                    if (halfedges_[static_cast<std::size_t>(next)].vertex != vertex) {
+                        return;
+                    }
+                    const int face = halfedges_[static_cast<std::size_t>(next)].face;
+                    if (face < 0 || face >= face_n ||
+                        seen_stamp[static_cast<std::size_t>(face)] == stamp) {
+                        return;
+                    }
+                    seen_stamp[static_cast<std::size_t>(face)] = stamp;
+                    current = next;
+                }
+            };
+            walk(start, true);
+            walk(start, false);
+        }
+        umbrella_count[static_cast<std::size_t>(vertex)] = umbrellas;
+    }
+
     std::vector<char> is_boundary(static_cast<std::size_t>(halfedge_count), 0);
     std::vector<int> boundary;
     boundary.reserve(static_cast<std::size_t>(halfedge_count));
@@ -263,17 +395,28 @@ std::vector<int> HalfedgeMesh::boundary_loop_lengths() const {
     }
 
     std::vector<char> visited(static_cast<std::size_t>(halfedge_count), 0);
-    std::vector<int> lengths;
+    std::vector<BoundaryLoop> loops;
     for (int start : boundary) {
         if (visited[static_cast<std::size_t>(start)]) {
             continue;
         }
         int halfedge = start;
-        int length = 0;
+        std::vector<int> vertices_on_loop;
+        std::vector<Vec3> normals;
+        double perimeter = 0;
         bool closed = false;
         for (int step = 0; step <= halfedge_count; ++step) {
             visited[static_cast<std::size_t>(halfedge)] = 1;
-            ++length;
+            const int origin = halfedges_[static_cast<std::size_t>(halfedge)].vertex;
+            const int end = destination(halfedge);
+            vertices_on_loop.push_back(origin);
+            normals.push_back(face_normal_at(halfedge));
+            const Vertex& from = vertices_[static_cast<std::size_t>(origin)];
+            const Vertex& to = vertices_[static_cast<std::size_t>(end)];
+            const double dx = to.x - from.x;
+            const double dy = to.y - from.y;
+            const double dz = to.z - from.z;
+            perimeter += std::sqrt(dx * dx + dy * dy + dz * dz);
             const int next = next_boundary_halfedge(halfedge);
             if (next < 0 || is_boundary[static_cast<std::size_t>(next)] == 0) {
                 break;
@@ -287,11 +430,125 @@ std::vector<int> HalfedgeMesh::boundary_loop_lengths() const {
             }
             halfedge = next;
         }
-        if (closed) {
-            lengths.push_back(length);
+        if (!closed) {
+            continue;
+        }
+        BoundaryLoop loop;
+        loop.vertices = std::move(vertices_on_loop);
+        loop.neighbor_normals = std::move(normals);
+        loop.perimeter = perimeter;
+        std::vector<char> seen_vertex(static_cast<std::size_t>(vertex_n), 0);
+        for (int vertex : loop.vertices) {
+            if (vertex < 0 || vertex >= vertex_n) {
+                loop.nonmanifold_vertex = true;
+                continue;
+            }
+            if (seen_vertex[static_cast<std::size_t>(vertex)]) {
+                loop.nonmanifold_vertex = true;
+            }
+            seen_vertex[static_cast<std::size_t>(vertex)] = 1;
+            if (nonmanifold_edge_vertex[static_cast<std::size_t>(vertex)]) {
+                loop.nonmanifold_edge = true;
+            }
+            if (boundary_degree[static_cast<std::size_t>(vertex)] != 2 ||
+                umbrella_count[static_cast<std::size_t>(vertex)] != 1) {
+                loop.nonmanifold_vertex = true;
+            }
+        }
+        loops.push_back(std::move(loop));
+    }
+    return loops;
+}
+
+bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
+    const int vertex_n = static_cast<int>(vertices_.size());
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v0 >= vertex_n || v1 >= vertex_n || v2 >= vertex_n) {
+        return false;
+    }
+    if (v0 == v1 || v1 == v2 || v2 == v0) {
+        return false;
+    }
+    if (faces_.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        halfedges_.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() - 3) ||
+        edges_.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() - 3)) {
+        return false;
+    }
+
+    const int corner[3] = {v0, v1, v2};
+    int edge_index[3] = {-1, -1, -1};
+    int opposite[3] = {-1, -1, -1};
+    for (int c = 0; c < 3; ++c) {
+        const int start = corner[c];
+        const int end = corner[(c + 1) % 3];
+        const int lo = std::min(start, end);
+        const int hi = std::max(start, end);
+        for (int index = 0; index < static_cast<int>(edges_.size()); ++index) {
+            const Edge& edge = edges_[static_cast<std::size_t>(index)];
+            if (edge.v0 == lo && edge.v1 == hi) {
+                edge_index[c] = index;
+                break;
+            }
+        }
+        if (edge_index[c] < 0) {
+            continue;
+        }
+        const Edge& edge = edges_[static_cast<std::size_t>(edge_index[c])];
+        if (edge.non_manifold || edge.face_count != 1 || edge.halfedges.size() != 1) {
+            return false;
+        }
+        const int existing = edge.halfedges[0];
+        if (halfedges_[static_cast<std::size_t>(existing)].vertex != end ||
+            destination(existing) != start) {
+            return false;
+        }
+        opposite[c] = existing;
+    }
+    if ((edge_index[0] >= 0 &&
+         (edge_index[0] == edge_index[1] || edge_index[0] == edge_index[2])) ||
+        (edge_index[1] >= 0 && edge_index[1] == edge_index[2])) {
+        return false;
+    }
+
+    const int face_index = static_cast<int>(faces_.size());
+    const int h0 = static_cast<int>(halfedges_.size());
+    halfedges_.push_back(Halfedge{v0, face_index, h0 + 1, h0 + 2, -1, -1});
+    halfedges_.push_back(Halfedge{v1, face_index, h0 + 2, h0, -1, -1});
+    halfedges_.push_back(Halfedge{v2, face_index, h0, h0 + 1, -1, -1});
+    faces_.push_back(Face{h0});
+
+    for (int c = 0; c < 3; ++c) {
+        const int halfedge = h0 + c;
+        const int start = corner[c];
+        const int end = corner[(c + 1) % 3];
+        Vertex& vertex = vertices_[static_cast<std::size_t>(start)];
+        if (vertex.halfedge < 0) {
+            vertex.halfedge = halfedge;
+        }
+        if (edge_index[c] < 0) {
+            Edge created;
+            created.v0 = std::min(start, end);
+            created.v1 = std::max(start, end);
+            created.face_count = 1;
+            created.non_manifold = false;
+            created.halfedges.push_back(halfedge);
+            created.faces.push_back(face_index);
+            const int created_index = static_cast<int>(edges_.size());
+            halfedges_[static_cast<std::size_t>(halfedge)].edge = created_index;
+            edges_.push_back(std::move(created));
+        } else {
+            Edge& edge = edges_[static_cast<std::size_t>(edge_index[c])];
+            const int existing = opposite[c];
+            halfedges_[static_cast<std::size_t>(halfedge)].twin = existing;
+            halfedges_[static_cast<std::size_t>(existing)].twin = halfedge;
+            halfedges_[static_cast<std::size_t>(halfedge)].edge = edge_index[c];
+            edge.face_count = 2;
+            edge.non_manifold = false;
+            edge.halfedges.push_back(halfedge);
+            edge.faces.push_back(face_index);
         }
     }
-    return lengths;
+    validate();
+    return true;
 }
 
 int HalfedgeMesh::component_count() const {

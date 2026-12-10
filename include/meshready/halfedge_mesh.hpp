@@ -32,8 +32,10 @@ public:
 
     // Throws std::invalid_argument if a face index is out of range, a
     // coordinate is not finite, or the mesh does not fit in 32-bit indices.
-    // Faces with a repeated vertex index are skipped.
-    static HalfedgeMesh from_soup(const TriangleSoup& soup, bool weld_exact_positions);
+    // Faces with a repeated vertex index are skipped. skipped_degenerate_faces
+    // is added to that count so a rebuild can keep an earlier import's tally.
+    static HalfedgeMesh from_soup(const TriangleSoup& soup, bool weld_exact_positions,
+                                  int skipped_degenerate_faces = 0);
 
     MeshStats stats() const;
     TriangleSoup to_soup() const;
@@ -50,6 +52,31 @@ public:
     // One entry per closed boundary loop, in discovery order. The value is the
     // number of boundary edges in that loop.
     std::vector<int> boundary_loop_lengths() const;
+
+    // Closed boundary loops in the same discovery order as boundary_loop_lengths.
+    // vertices[i] is the origin of one boundary half-edge; the walk continues to
+    // vertices[(i + 1) % n]. neighbor_normals[i] is the unit normal of the face
+    // beside that directed edge, or zero when the face has no area.
+    // nonmanifold_edge is set when a loop vertex is an endpoint of a non-manifold
+    // edge. nonmanifold_vertex is set when a loop vertex is repeated, has a
+    // boundary degree other than two, or its incident faces form more than one
+    // umbrella.
+    struct BoundaryLoop {
+        std::vector<int> vertices;
+        std::vector<Vec3> neighbor_normals;
+        double perimeter = 0;
+        bool nonmanifold_edge = false;
+        bool nonmanifold_vertex = false;
+    };
+    std::vector<BoundaryLoop> boundary_loops() const;
+
+    // Append one oriented triangle. An edge that already exists must be a
+    // single boundary half-edge running in the opposite direction; it becomes
+    // the twin. Returns false if a vertex is repeated or out of range, or if
+    // any edge is already manifold, non-manifold, or wound the same way.
+    // Throws std::logic_error if the mesh invariants do not hold afterward.
+    bool add_triangle(int v0, int v1, int v2);
+
     std::vector<NonManifoldEdge> non_manifold_edges() const;
 
 private:
@@ -85,6 +112,7 @@ private:
     int destination(int halfedge) const;
     int next_boundary_halfedge(int halfedge) const;
     bool opposite_halfedges(int a, int b) const;
+    Vec3 face_normal_at(int halfedge) const;
     void validate() const;
 
     std::vector<Vertex> vertices_;

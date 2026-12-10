@@ -278,7 +278,7 @@ void test_errors_and_report() {
     EXPECT(text.find("\"non_manifold_edges\": 0") != std::string::npos);
     EXPECT(text.find("\"degenerate_faces_skipped\": 2") != std::string::npos);
     EXPECT(text.find("a\\\"b\\\\c") != std::string::npos);
-    EXPECT(text.find("\"fill_small_holes\": \"stub\"") != std::string::npos);
+    EXPECT(text.find("\"fill_small_holes\": \"off\"") != std::string::npos);
     EXPECT(text.find("\"remove_small_components\": \"stub\"") != std::string::npos);
     EXPECT(text.find("\"fix_non_manifold\": \"stub\"") != std::string::npos);
 }
