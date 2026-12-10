@@ -1,5 +1,6 @@
 # Build trees
 /build/
+/build-wasm/
 /out/
 /cmake-build-*/
 /CMakeCache.txt
@@ -8,6 +9,10 @@
 /CTestTestfile.cmake
 /Testing/
 /compile_commands.json
+
+# WebAssembly build products. Regenerate with scripts/build_wasm.sh.
+*.wasm
+/viewer/wasm/meshready.js
 
 # Object files and libraries
 *.o

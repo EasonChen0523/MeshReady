@@ -264,15 +264,19 @@ ImportedSoup read_stl_bytes(const std::vector<unsigned char>& data, const std::s
     return read_stl_binary(data, path);
 }
 
-void write_stl_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+namespace {
+
+void check_stl_soup(const TriangleSoup& soup) {
     validate_soup_indices(soup);
     if (soup.faces.size() > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
         throw std::runtime_error("STL: triangle count does not fit in a binary STL");
     }
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-        throw std::runtime_error("failed to open " + path + " for writing");
-    }
+}
+
+}  // namespace
+
+void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
+    check_stl_soup(soup);
     if (ascii) {
         out << std::setprecision(std::numeric_limits<double>::max_digits10);
         out << "solid meshready\n";
@@ -308,6 +312,16 @@ void write_stl_file(const std::string& path, const TriangleSoup& soup, bool asci
             byteio::write_u16_le(out, 0);
         }
     }
+}
+
+void write_stl_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+    // Reject a bad mesh before creating the file.
+    check_stl_soup(soup);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        throw std::runtime_error("failed to open " + path + " for writing");
+    }
+    write_stl_stream(out, soup, ascii);
     out.flush();
     byteio::check_stream(out, path);
 }

@@ -20,7 +20,10 @@ struct StatsReport {
     RepairReport fill_holes;
 };
 
-// Hand-written JSON. Throws std::runtime_error if the file cannot be written.
+// Hand-written JSON text. write_stats_report stores these exact bytes.
+std::string stats_report_json(const StatsReport& report);
+
+// Writes stats_report_json. Throws std::runtime_error if the file cannot be written.
 void write_stats_report(const std::string& path, const StatsReport& report);
 
 }  // namespace meshready

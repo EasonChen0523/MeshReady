@@ -28,6 +28,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Emscripten
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: 7.0.4
+          actions-cache-folder: emsdk-cache
+
+      - name: Build WebAssembly
+        run: bash scripts/build_wasm.sh
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
