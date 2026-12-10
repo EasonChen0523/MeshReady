@@ -23,7 +23,7 @@ Some inputs, including intraoral scans, are open surfaces. Hole filling is inten
 - loops that touch non-manifold vertices or edges are skipped
 - the mesh is not forced watertight just because an outer boundary is the longest loop
 
-`docs/hole-filling.md` describes the triangulation. A useful threshold for small holes is 32 boundary edges. Keep it below the outer boundary length of an open surface so a later run does not close that boundary.
+`docs/hole-filling.md` describes the triangulation. A useful threshold for small holes is 32 boundary edges. Keep it below the outer boundary length of an open surface so a later run does not close that boundary. The maximum accepted value is 512 boundary edges; a lone loop that is the outer boundary of an already triangulated surface is skipped rather than filled.
 
 ## Design
 
@@ -101,7 +101,7 @@ cd viewer && python3 -m http.server
 
 The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the bytes, fill holes, and write binary little-endian PLY with the per-face `added` property, plus the same JSON report as `--report`. Output coordinates are `float`, matching the CLI's binary PLY writer. Component removal and non-manifold repair are still stubs.
 
-Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file that size into Before still uses the page's parser on the main thread, and building the on-screen buffers can pause the view briefly when the result arrives. The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
+Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file that size into Before still uses the page's parser on the main thread, and building the on-screen buffers can pause the view briefly when the result arrives. The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. The maximum accepted value is 512, and loops longer than that are skipped. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
 
 ![MeshReady viewer with the synthetic before and after meshes](viewer/demo/screenshot.png)
 

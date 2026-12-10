@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -169,9 +171,25 @@ std::vector<std::array<int, 3>> fan_triangles(const PreparedLoop& loop) {
         const int v1 = loop.ids[static_cast<std::size_t>(index)];
         const int v2 = loop.ids[static_cast<std::size_t>(index + 1)];
         if (v0 == v1 || v1 == v2 || v2 == v0) {
-            continue;
+            return {};
+        }
+        // The dynamic program rejects empty and backwards triangles; the fan
+        // must apply the same checks, or a collinear loop would write a
+        // zero-area face into the output and count it as filled.
+        const DVec3& a = loop.points[0];
+        const DVec3& b = loop.points[static_cast<std::size_t>(index)];
+        const DVec3& c = loop.points[static_cast<std::size_t>(index + 1)];
+        const DVec3 normal = cross(sub(b, a), sub(c, a));
+        if (!(0.5 * length(normal) > 1e-14)) {
+            return {};
+        }
+        if (loop.have_reference && dot(normal, loop.reference) < 0.0) {
+            return {};
         }
         triangles.push_back({v0, v1, v2});
+    }
+    if (static_cast<int>(triangles.size()) != count - 2) {
+        return {};
     }
     return triangles;
 }
@@ -179,6 +197,12 @@ std::vector<std::array<int, 3>> fan_triangles(const PreparedLoop& loop) {
 std::vector<std::array<int, 3>> triangulate_loop(const PreparedLoop& loop) {
     const int count = static_cast<int>(loop.ids.size());
     if (count < 3) {
+        return {};
+    }
+    // Defence in depth for direct library callers: the caller-facing cap is
+    // enforced at the CLI, viewer, and WebAssembly entry points, but the
+    // dynamic program itself must never run in O(n^3) time on an unbounded n.
+    if (count > kMaxBoundaryEdges) {
         return {};
     }
     const double infinity = std::numeric_limits<double>::infinity();
@@ -268,6 +292,29 @@ void skip_loop(RepairReport& report, int edge_count, const char* reason) {
     report.skipped.push_back(std::move(skipped));
 }
 
+// A fan diagonal of a genuine hole is a new edge: it joins two boundary
+// vertices across empty space, so it cannot already exist in the mesh. When
+// a lone loop's fan diagonal is already a mesh edge, the loop encloses
+// triangles that are already there, so it is the outer boundary of an open
+// surface rather than a hole. Only the diagonals are checked: the loop's own
+// boundary edges exist by definition.
+bool loop_reuses_existing_edge(const PreparedLoop& loop,
+                               const std::unordered_set<std::uint64_t>& mesh_edges) {
+    const int count = static_cast<int>(loop.ids.size());
+    for (int index = 2; index + 1 < count; ++index) {
+        const int first = loop.ids[0];
+        const int second = loop.ids[static_cast<std::size_t>(index)];
+        const int low = std::min(first, second);
+        const int high = std::max(first, second);
+        const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                                  static_cast<std::uint32_t>(high);
+        if (mesh_edges.find(key) != mesh_edges.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
@@ -290,7 +337,23 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
     }
     const bool protect_largest = loops.size() >= 2;
-    const std::vector<Vec3> positions = mesh.to_soup().vertices;
+    const TriangleSoup soup = mesh.to_soup();
+    const std::vector<Vec3> positions = soup.vertices;
+    // Undirected edges of the mesh as it is now, used only by the lone-loop
+    // pre-check below. Built lazily: a mesh with several loops never needs it.
+    std::unordered_set<std::uint64_t> mesh_edges;
+    if (loops.size() == 1) {
+        for (const std::array<int, 3>& face : soup.faces) {
+            for (int corner = 0; corner < 3; ++corner) {
+                const int first = face[static_cast<std::size_t>(corner)];
+                const int second = face[static_cast<std::size_t>((corner + 1) % 3)];
+                const int low = std::min(first, second);
+                const int high = std::max(first, second);
+                mesh_edges.insert((static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                                  static_cast<std::uint32_t>(high));
+            }
+        }
+    }
     bool filled_largest = false;
 
     for (int index = 0; index < report.boundary_loops_found; ++index) {
@@ -312,15 +375,23 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
             skip_loop(report, edges, "exceeds max_boundary_edges");
             continue;
         }
+        if (edges > kMaxBoundaryEdges) {
+            skip_loop(report, edges, "boundary too long to triangulate");
+            continue;
+        }
         if (edges < 3) {
             skip_loop(report, edges, "degenerate boundary");
             continue;
         }
 
         const PreparedLoop prepared = prepare_loop(loop, positions);
+        if (loops.size() == 1 && loop_reuses_existing_edge(prepared, mesh_edges)) {
+            skip_loop(report, edges, "boundary is the outer boundary of an open surface");
+            continue;
+        }
         const std::vector<std::array<int, 3>> triangles = triangulate_loop(prepared);
         if (triangles.empty()) {
-            skip_loop(report, edges, "degenerate boundary");
+            skip_loop(report, edges, "cannot triangulate boundary");
             continue;
         }
 
@@ -335,7 +406,14 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
         if (!added) {
             mesh = HalfedgeMesh::from_soup(checkpoint, false, skipped_before);
-            skip_loop(report, edges, "degenerate boundary");
+            // A patch that cannot be inserted reuses edges the mesh already
+            // has, which for a lone loop means the loop encloses triangles
+            // that are already there. Reporting it as degenerate hid that.
+            if (loops.size() == 1) {
+                skip_loop(report, edges, "boundary is the outer boundary of an open surface");
+            } else {
+                skip_loop(report, edges, "could not insert patch");
+            }
             continue;
         }
         report.holes_filled += 1;

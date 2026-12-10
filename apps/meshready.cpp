@@ -28,12 +28,15 @@ void print_usage(std::ostream& out) {
            "                                   Fill boundary loops of at most this\n"
            "                                   many edges. Off unless this flag is\n"
            "                                   set. 32 is a starting value for small\n"
-           "                                   holes. When the mesh has more than one\n"
-           "                                   boundary, the largest loop is kept, so\n"
-           "                                   an open surface is not forced shut.\n"
-           "                                   Loops that touch non-manifold vertices\n"
-           "                                   or edges are skipped. Keep the value\n"
-           "                                   below the outer boundary length.\n"
+           "                                   holes. At most 512; larger values are\n"
+           "                                   rejected, and loops longer than 512\n"
+           "                                   edges are skipped. When the mesh has\n"
+           "                                   more than one boundary, the largest\n"
+           "                                   loop is kept, so an open surface is\n"
+           "                                   not forced shut. Loops that touch\n"
+           "                                   non-manifold vertices or edges are\n"
+           "                                   skipped. Keep the value below the\n"
+           "                                   outer boundary length.\n"
            "  --mark-added                     On PLY output, write a per-face uchar\n"
            "                                   property named added. 0 is a face that\n"
            "                                   was already in the input. 1 is a face\n"
@@ -132,6 +135,9 @@ int run(int argc, char** argv) {
                 throw std::runtime_error("fill-holes given more than once");
             }
             max_boundary_edges = require_non_negative_int(args, index, arg);
+            if (max_boundary_edges > meshready::kMaxBoundaryEdges) {
+                throw std::runtime_error("--fill-holes expects at most 512");
+            }
             fill_holes = true;
             saw_fill = true;
             continue;

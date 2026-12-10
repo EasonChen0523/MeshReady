@@ -114,6 +114,22 @@ add_test(
           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_rejected.stl
           -P ${CMAKE_SOURCE_DIR}/tests/mark_added_requires_ply.cmake)
 
+add_test(
+  NAME cli_fill_holes_too_large
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_too_large.stl
+          --fill-holes 513)
+set_tests_properties(cli_fill_holes_too_large PROPERTIES WILL_FAIL TRUE)
+
+add_test(
+  NAME cli_fill_holes_max_accepted
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_max.stl
+          --fill-holes 512)
+set_tests_properties(cli_fill_holes_max_accepted PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+
 # Optional WebAssembly build of the same core. Native configures leave this
 # off, so the CLI and the tests never include Emscripten headers.
 option(MESHREADY_WASM "Build the in-browser repair module with Emscripten" OFF)

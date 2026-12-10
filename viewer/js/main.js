@@ -464,8 +464,8 @@ function readMaxEdges() {
         throw new Error("Max hole edges must be a whole number, 0 or greater.");
     }
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed) || parsed > 2147483647) {
-        throw new Error("Max hole edges is too large.");
+    if (!Number.isSafeInteger(parsed) || parsed > 512) {
+        throw new Error("Max hole edges must be at most 512.");
     }
     return parsed;
 }

@@ -31,13 +31,24 @@ struct RepairReport {
     int non_manifold_edges_fixed = 0;
 };
 
+// Largest boundary loop accepted for hole filling, in edges. The CLI, the
+// viewer, and the WebAssembly entry point all reject larger values, and the
+// dynamic program below refuses to triangulate longer loops, so no caller
+// can make triangulation run in O(n^3) time on an unbounded n. Loops longer
+// than this are reported as "boundary too long to triangulate".
+inline constexpr int kMaxBoundaryEdges = 512;
+
 // Fill boundary loops that have at most max_boundary_edges edges.
 //
 // Closed loops are found with the half-edge walk. The largest loop (most
 // edges, then the longer perimeter) is kept whenever the mesh has two or more
 // loops, so an open surface is not forced watertight. A lone loop is a hole
-// in an otherwise closed surface and is filled when it is small enough.
-// Loops that touch a non-manifold edge or vertex are skipped.
+// in an otherwise closed surface and is filled when it is small enough,
+// unless it is the outer boundary of an already triangulated open surface:
+// a lone loop whose fan diagonal already exists as a mesh edge, or whose
+// patch cannot be inserted, is skipped as the outer boundary instead of
+// being reported as degenerate. Loops that touch a non-manifold edge or
+// vertex are skipped.
 //
 // Each filled loop is reversed to match the winding of the neighboring faces
 // and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted

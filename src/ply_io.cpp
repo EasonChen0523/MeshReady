@@ -304,6 +304,46 @@ void attach_added_flags(TriangleSoup& soup, int added_property, std::vector<unsi
     soup.face_added = std::move(flags);
 }
 
+// Minimum bytes one record of an element can occupy in the file body: one
+// byte per ASCII token, or the summed property widths for binary. A header
+// that claims more records than the remaining bytes could possibly hold is
+// rejected here, before any reserve(), so a few-kilobyte file cannot make
+// the reader try to allocate gigabytes.
+std::size_t min_record_bytes(const Element& element, int index_property, bool ascii) {
+    std::size_t bytes = 0;
+    for (int index = 0; index < static_cast<int>(element.properties.size()); ++index) {
+        const Property& property = element.properties[static_cast<std::size_t>(index)];
+        if (ascii) {
+            bytes += 1;  // one token, for a scalar or a list count
+            if (property.list && index == index_property) {
+                bytes += 3;  // three index tokens of a triangle face
+            }
+        } else if (property.list) {
+            bytes += static_cast<std::size_t>(property.count_width);
+            if (index == index_property) {
+                bytes += 3 * static_cast<std::size_t>(property.value_width);
+            }
+        } else {
+            bytes += static_cast<std::size_t>(property.value_width);
+        }
+    }
+    return bytes;
+}
+
+void check_counts_fit(const Element& vertex, const Element& face, int index_property,
+                      std::size_t remaining, bool ascii) {
+    const std::size_t vertex_min = min_record_bytes(vertex, -1, ascii);
+    if (vertex_min > 0 && vertex.count > 0 &&
+        static_cast<unsigned long long>(vertex.count) > remaining / vertex_min) {
+        ply_error("vertex count is too large for the file size");
+    }
+    const std::size_t face_min = min_record_bytes(face, index_property, ascii);
+    if (face_min > 0 && face.count > 0 &&
+        static_cast<unsigned long long>(face.count) > remaining / face_min) {
+        ply_error("face count is too large for the file size");
+    }
+}
+
 std::string read_token(std::istream& in, const std::string& what) {
     std::string token;
     in >> token;
@@ -357,6 +397,7 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
     const Element& vertex = require_vertex_and_face(header, face);
     const int index_property = vertex_index_property(*face);
     const int added_property = face_added_property_index(*face);
+    check_counts_fit(vertex, *face, index_property, data.size() - header.data_offset, true);
     std::vector<unsigned char> added_flags;
     if (added_property >= 0) {
         added_flags.reserve(static_cast<std::size_t>(face->count));
@@ -488,6 +529,7 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
     const Element& vertex = require_vertex_and_face(header, face);
     const int index_property = vertex_index_property(*face);
     const int added_property = face_added_property_index(*face);
+    check_counts_fit(vertex, *face, index_property, data.size() - header.data_offset, false);
     std::vector<unsigned char> added_flags;
     if (added_property >= 0) {
         added_flags.reserve(static_cast<std::size_t>(face->count));

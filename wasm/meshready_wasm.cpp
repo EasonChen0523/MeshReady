@@ -75,6 +75,9 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         if (max_boundary_edges < 0) {
             throw std::runtime_error("max boundary edges must be a non-negative integer");
         }
+        if (max_boundary_edges > meshready::kMaxBoundaryEdges) {
+            throw std::runtime_error("max boundary edges must be at most 512");
+        }
         if (filename.empty()) {
             throw std::runtime_error("a file name with a .stl or .ply extension is required");
         }

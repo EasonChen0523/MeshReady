@@ -545,6 +545,49 @@ void test_memory_bytes_match_files() {
     EXPECT(bad_extension);
 }
 
+void test_ply_huge_element_counts_are_rejected() {
+    // A header that claims billions of vertices in a file of a few hundred
+    // bytes must fail with a clear error, not try to reserve gigabytes.
+    const std::string ascii_text =
+        "ply\nformat ascii 1.0\nelement vertex 2147483647\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element face 1\nproperty list uchar int vertex_indices\n"
+        "end_header\n0 0 0\n";
+    const fs::path ascii_path = kDir / "huge_ascii.ply";
+    {
+        std::ofstream out(ascii_path, std::ios::binary);
+        out << ascii_text;
+    }
+    bool rejected_ascii = false;
+    try {
+        (void)meshready::read_mesh(ascii_path.string());
+    } catch (const std::runtime_error& error) {
+        rejected_ascii = std::string(error.what()).find("too large for the file size") !=
+                         std::string::npos;
+    }
+    EXPECT(rejected_ascii);
+
+    std::string binary_header =
+        "ply\nformat binary_little_endian 1.0\nelement vertex 2147483647\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element face 1\nproperty list uchar int vertex_indices\n"
+        "end_header\n";
+    std::vector<unsigned char> binary(binary_header.begin(), binary_header.end());
+    for (int index = 0; index < 12; ++index) {
+        binary.push_back(0);
+    }
+    const fs::path binary_path = kDir / "huge_binary.ply";
+    write_bytes(binary_path, binary);
+    bool rejected_binary = false;
+    try {
+        (void)meshready::read_mesh(binary_path.string());
+    } catch (const std::runtime_error& error) {
+        rejected_binary = std::string(error.what()).find("too large for the file size") !=
+                          std::string::npos;
+    }
+    EXPECT(rejected_binary);
+}
+
 }  // namespace
 
 int main() {
@@ -557,6 +600,7 @@ int main() {
     test_viewer_demo_marks_new_faces();
     test_errors_and_report();
     test_memory_bytes_match_files();
+    test_ply_huge_element_counts_are_rejected();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;
