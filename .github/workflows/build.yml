@@ -20,3 +20,21 @@ jobs:
       - name: Test
         working-directory: build
         run: ctest --output-on-failure
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: 7.0.4
+          actions-cache-folder: emsdk-cache
+
+      - name: Build WebAssembly
+        run: bash scripts/build_wasm.sh
+
+      - name: Smoke test
+        run: node scripts/wasm_smoke.mjs viewer/wasm/meshready.js

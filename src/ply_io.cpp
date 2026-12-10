@@ -593,18 +593,22 @@ ImportedSoup read_ply_bytes(const std::vector<unsigned char>& data, const std::s
     return read_binary_body(header, data);
 }
 
-void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+namespace {
+
+void check_ply_soup(const TriangleSoup& soup) {
     validate_soup_indices(soup);
+    if (!soup.face_added.empty() && soup.face_added.size() != soup.faces.size()) {
+        throw std::runtime_error("PLY: face added flags do not match the face count");
+    }
+}
+
+}  // namespace
+
+void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
+    check_ply_soup(soup);
     // Empty face_added means "omit the property", which keeps the default PLY
     // bytes the same. A non-empty vector is the per-face uchar flag.
     const bool mark_added = !soup.face_added.empty();
-    if (mark_added && soup.face_added.size() != soup.faces.size()) {
-        throw std::runtime_error("PLY: face added flags do not match the face count");
-    }
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-        throw std::runtime_error("failed to open " + path + " for writing");
-    }
     out << "ply\n";
     out << "format " << (ascii ? "ascii 1.0" : "binary_little_endian 1.0") << "\n";
     out << "comment written by MeshReady\n";
@@ -659,6 +663,16 @@ void write_ply_file(const std::string& path, const TriangleSoup& soup, bool asci
             }
         }
     }
+}
+
+void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+    // Reject a bad mesh before creating the file.
+    check_ply_soup(soup);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        throw std::runtime_error("failed to open " + path + " for writing");
+    }
+    write_ply_stream(out, soup, ascii);
     out.flush();
     byteio::check_stream(out, path);
 }

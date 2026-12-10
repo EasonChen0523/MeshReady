@@ -8,6 +8,9 @@ const beforeView = createViewport(beforeCanvas);
 const afterView = createViewport(afterCanvas);
 const views = { before: beforeView, after: afterView };
 const loaded = { before: null, after: null };
+let beforeSource = null;
+let beforeGeneration = 0;
+let repairDownload = null;
 
 const statusEl = document.querySelector("#status");
 const addedHint = document.querySelector("#added-hint");
@@ -108,6 +111,10 @@ async function loadMeshFile(slot, file) {
         const boundary = boundaryEdges(parsed.positions, parsed.indices);
         parsed.boundary = boundary.positions;
         parsed.boundaryCount = boundary.count;
+        if (slot === "before") {
+            beforeSource = { bytes: buffer, filename: name };
+            beforeGeneration += 1;
+        }
         showMesh(slot, parsed, name);
         setStatus(`Loaded ${name} into ${slot === "before" ? "Before" : "After"}.`);
         fit();
@@ -135,18 +142,18 @@ function addRow(list, label, value) {
     list.appendChild(row);
 }
 
-function showReport(text, filename) {
+function showReport(text, filename, extras = null) {
     let data;
     try {
         data = JSON.parse(text);
     } catch (error) {
         clearReport("That file is not JSON.");
         setStatus("Could not parse the report.", true);
-        return;
+        return false;
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) {
         clearReport("That JSON is not a MeshReady report.");
-        return;
+        return false;
     }
     reportBody.replaceChildren();
     const title = document.createElement("p");
@@ -154,6 +161,9 @@ function showReport(text, filename) {
     title.textContent = filename;
     reportBody.appendChild(title);
     const list = document.createElement("dl");
+    if (extras && Number.isFinite(extras.elapsedMs)) {
+        addRow(list, "Elapsed", `${Math.round(extras.elapsedMs)} ms`);
+    }
     const fields = [
         ["input", "Input"],
         ["output", "Output"],
@@ -210,10 +220,13 @@ function showReport(text, filename) {
     }
     if (!list.childElementCount) {
         clearReport("That JSON has no MeshReady stats.");
-        return;
+        return false;
     }
     reportBody.appendChild(list);
-    setStatus(`Loaded report ${filename}.`);
+    if (!(extras && Number.isFinite(extras.elapsedMs))) {
+        setStatus(`Loaded report ${filename}.`);
+    }
+    return true;
 }
 
 async function loadReportFile(file) {
@@ -363,6 +376,8 @@ async function loadDemo() {
         before.boundaryCount = beforeBoundary.count;
         after.boundary = afterBoundary.positions;
         after.boundaryCount = afterBoundary.count;
+        beforeSource = { bytes: beforeBuffer, filename: "before.ply" };
+        beforeGeneration += 1;
         showMesh("before", before, "before.ply");
         showMesh("after", after, "after.ply");
         showReport(reportText, "report.json");
@@ -388,7 +403,184 @@ function frame() {
     afterView.render();
 }
 
+let worker = null;
+let requestId = 0;
+const pending = new Map();
+
+function setRepairNote(message) {
+    const note = document.querySelector("#repair-note");
+    note.textContent = message || "";
+    note.classList.toggle("error", Boolean(message));
+}
+
+function rejectPending(error) {
+    for (const entry of pending.values()) {
+        entry.reject(error);
+    }
+    pending.clear();
+}
+
+function attachWorker(next) {
+    next.onmessage = (event) => {
+        const data = event.data || {};
+        const entry = pending.get(data.id);
+        if (!entry) {
+            return;
+        }
+        pending.delete(data.id);
+        entry.resolve(data);
+    };
+    next.onerror = (event) => {
+        const detail = event.message ? `Repair stopped: ${event.message}` : "Repair stopped. The mesh may be too large for this browser.";
+        event.preventDefault();
+        if (worker === next) {
+            worker = null;
+        }
+        next.terminate();
+        rejectPending(new Error(detail));
+    };
+}
+
+function ensureWorker() {
+    if (!worker) {
+        worker = new Worker(new URL("./repair-worker.js", import.meta.url), { type: "module" });
+        attachWorker(worker);
+    }
+    return worker;
+}
+
+function callWorker(message, transfer) {
+    const id = ++requestId;
+    const payload = { ...message, id };
+    return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        ensureWorker().postMessage(payload, transfer || []);
+    });
+}
+
+function readMaxEdges() {
+    const value = document.querySelector("#max-edges").value.trim();
+    if (!/^\d+$/.test(value)) {
+        throw new Error("Max hole edges must be a whole number, 0 or greater.");
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed > 2147483647) {
+        throw new Error("Max hole edges is too large.");
+    }
+    return parsed;
+}
+
+function downloadBlob(bytes, filename, type) {
+    const blob = new Blob([bytes], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+}
+
+async function runRepair() {
+    const button = document.querySelector("#repair");
+    if (button.disabled) {
+        return;
+    }
+    if (!beforeSource) {
+        setStatus("Load a mesh in Before before repairing.", true);
+        return;
+    }
+    let maxBoundaryEdges;
+    try {
+        maxBoundaryEdges = readMaxEdges();
+    } catch (error) {
+        setStatus(error.message, true);
+        return;
+    }
+    const generation = beforeGeneration;
+    const filename = beforeSource.filename;
+    button.disabled = true;
+    button.textContent = "Repairing…";
+    setStatus("Repairing the Before mesh in this browser…");
+    const started = performance.now();
+    try {
+        const copy = beforeSource.bytes.slice(0);
+        const result = await callWorker({
+            type: "repair",
+            bytes: copy,
+            filename,
+            maxBoundaryEdges,
+        }, [copy]);
+        if (generation !== beforeGeneration) {
+            setStatus("Repair finished after Before changed, so that result was not shown.");
+            return;
+        }
+        const elapsedMs = performance.now() - started;
+        if (!result.ok) {
+            setStatus(result.error || "Repair failed.", true);
+            if (result.error && result.error.includes("In-browser repair is unavailable")) {
+                setRepairNote(result.error);
+            }
+            return;
+        }
+        repairDownload = {
+            ply: result.ply,
+            report: result.reportJson,
+            outputName: result.outputName || "repaired.ply",
+        };
+        document.querySelector("#download-bar").hidden = false;
+        const reported = showReport(result.reportJson, "report.json", { elapsedMs });
+        if (result.mesh) {
+            showMesh("after", result.mesh, repairDownload.outputName);
+            fit();
+        }
+        const ms = Math.round(elapsedMs);
+        if (result.displayError) {
+            setStatus(`Repaired in ${ms} ms, but the result could not be shown. ${result.displayError}`, true);
+        } else if (reported) {
+            setStatus(`Repaired ${filename} in ${ms} ms. The PLY and the report stay in this browser.`);
+        }
+    } catch (error) {
+        setStatus(error.message || "Repair failed.", true);
+    } finally {
+        button.disabled = false;
+        button.textContent = "Repair";
+    }
+}
+
+async function probeRepair() {
+    setRepairNote("Checking the in-browser repair module…");
+    try {
+        const result = await callWorker({ type: "ping" });
+        if (result.ok) {
+            setRepairNote("");
+        } else {
+            setRepairNote(result.error || "In-browser repair is unavailable.");
+        }
+    } catch (error) {
+        setRepairNote(error.message || "In-browser repair is unavailable.");
+    }
+}
+
+document.querySelector("#repair").addEventListener("click", () => {
+    runRepair();
+});
+document.querySelector("#download-ply").addEventListener("click", () => {
+    if (!repairDownload) {
+        return;
+    }
+    downloadBlob(repairDownload.ply, repairDownload.outputName, "application/octet-stream");
+});
+document.querySelector("#download-report").addEventListener("click", () => {
+    if (!repairDownload) {
+        return;
+    }
+    downloadBlob(new TextEncoder().encode(repairDownload.report), "report.json", "application/json");
+});
+
 window.__meshreadyBooted = true;
 applyDisplay();
 frame();
 loadDemo();
+probeRepair();

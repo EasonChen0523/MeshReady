@@ -52,7 +52,7 @@ std::string json_escape(const std::string& text) {
 
 }  // namespace
 
-void write_stats_report(const std::string& path, const StatsReport& report) {
+std::string stats_report_json(const StatsReport& report) {
     std::ostringstream out;
     out << "{\n";
     out << "  \"input\": \"" << json_escape(report.input_path) << "\",\n";
@@ -103,12 +103,16 @@ void write_stats_report(const std::string& path, const StatsReport& report) {
     out << "    \"fix_non_manifold\": \"stub\"\n";
     out << "  }\n";
     out << "}\n";
+    return out.str();
+}
 
+void write_stats_report(const std::string& path, const StatsReport& report) {
+    const std::string text = stats_report_json(report);
     std::ofstream file(path, std::ios::binary);
     if (!file) {
         throw std::runtime_error("failed to open " + path + " for writing");
     }
-    file << out.str();
+    file << text;
     file.flush();
     byteio::check_stream(file, path);
 }

@@ -25,6 +25,8 @@ Not implemented yet (the functions exist and return without changing the mesh):
 
 There is no third-party mesh library. The half-edge structure, the file parsers, and the repair code use only the C++17 standard library.
 
+`wasm/meshready_wasm.cpp` is an optional Emscripten binding, compiled only when `MESHREADY_WASM` is on. It calls `load_mesh_bytes`, `fill_small_holes`, and `write_mesh_bytes` and always writes binary little-endian PLY with the per-face `added` property. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
+
 ## Half-edge mesh
 
 Each triangle is a cycle of three half-edges. A half-edge stores its origin vertex, face, next and previous half-edge around the face, opposite twin, and undirected edge.

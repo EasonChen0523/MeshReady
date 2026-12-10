@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -504,6 +505,44 @@ void test_errors_and_report() {
     EXPECT(text.find("\"fill_small_holes\": \"off\"") != std::string::npos);
     EXPECT(text.find("\"remove_small_components\": \"stub\"") != std::string::npos);
     EXPECT(text.find("\"fix_non_manifold\": \"stub\"") != std::string::npos);
+    EXPECT(meshready::stats_report_json(report) == text);
+}
+
+std::vector<unsigned char> read_all_bytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    EXPECT(static_cast<bool>(in));
+    return std::vector<unsigned char>(std::istreambuf_iterator<char>(in),
+                                      std::istreambuf_iterator<char>());
+}
+
+void test_memory_bytes_match_files() {
+    fs::create_directories(kDir);
+    TriangleSoup soup = make_tetrahedron();
+    soup.face_added.assign(soup.faces.size(), 0);
+    soup.face_added.back() = 1;
+    const MeshFormat formats[] = {MeshFormat::StlAscii, MeshFormat::StlBinary, MeshFormat::PlyAscii,
+                                  MeshFormat::PlyBinaryLittleEndian};
+    const char* names[] = {"mem.stl", "mem_bin.stl", "mem.ply", "mem_bin.ply"};
+    for (int index = 0; index < 4; ++index) {
+        const fs::path path = kDir / names[index];
+        meshready::write_mesh(path.string(), soup, formats[index]);
+        const std::vector<unsigned char> from_file = read_all_bytes(path);
+        const std::vector<unsigned char> from_memory = meshready::write_mesh_bytes(soup, formats[index]);
+        EXPECT_EQ(from_memory.size(), from_file.size());
+        EXPECT(from_memory == from_file);
+        const meshready::LoadedMesh from_path = meshready::load_mesh(path.string());
+        const meshready::LoadedMesh from_bytes = meshready::load_mesh_bytes(from_memory, names[index]);
+        EXPECT(from_path.format == from_bytes.format);
+        EXPECT(from_path.mesh.stats() == from_bytes.mesh.stats());
+    }
+
+    bool bad_extension = false;
+    try {
+        (void)meshready::load_mesh_bytes(std::vector<unsigned char>{1, 2, 3}, "mesh.obj");
+    } catch (const std::runtime_error&) {
+        bad_extension = true;
+    }
+    EXPECT(bad_extension);
 }
 
 }  // namespace
@@ -517,6 +556,7 @@ int main() {
     test_ply_added_face_property();
     test_viewer_demo_marks_new_faces();
     test_errors_and_report();
+    test_memory_bytes_match_files();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

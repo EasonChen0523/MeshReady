@@ -3,6 +3,7 @@
 #include "meshready/halfedge_mesh.hpp"
 
 #include <string>
+#include <vector>
 
 namespace meshready {
 
@@ -39,5 +40,14 @@ void write_mesh(const std::string& path, const TriangleSoup& soup, MeshFormat fo
 // PLY is not welded, so a topological seam can keep two vertices that share
 // coordinates. Throws the same exceptions as read_mesh and from_soup.
 LoadedMesh load_mesh(const std::string& path);
+
+// Same as load_mesh, but the bytes are already in memory. `name` is a file
+// name or path used only to choose .stl or .ply and to label errors. It is
+// not opened.
+LoadedMesh load_mesh_bytes(const std::vector<unsigned char>& data, const std::string& name);
+
+// Same bytes write_mesh would store for this format. The vector is the file
+// contents, with no path involved.
+std::vector<unsigned char> write_mesh_bytes(const TriangleSoup& soup, MeshFormat format);
 
 }  // namespace meshready

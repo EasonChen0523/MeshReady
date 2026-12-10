@@ -93,6 +93,44 @@ button:hover, .file:hover, button:focus-visible, .file:focus-within {
     clip: rect(0 0 0 0);
 }
 
+button:disabled {
+    opacity: 0.55;
+    cursor: progress;
+}
+
+input[type="number"] {
+    width: 4.75rem;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 14px;
+}
+
+input[type="number"]:focus-visible {
+    border-color: var(--accent);
+    outline: none;
+}
+
+#repair-note {
+    padding: 6px 20px 0;
+}
+
+#repair-note:empty { display: none; }
+#repair-note.error { color: var(--error); }
+
+.download-bar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px 0;
+}
+
+.download-bar[hidden] { display: none; }
+
 .toolbar {
     padding: 10px 20px;
     border-bottom: 1px solid var(--line);
@@ -111,6 +149,8 @@ button:hover, .file:hover, button:focus-visible, .file:focus-within {
 .hint {
     color: var(--muted);
 }
+
+.toolbar-gap { flex: 1; }
 
 .swatch {
     width: 10px;

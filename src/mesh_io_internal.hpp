@@ -3,6 +3,7 @@
 #include "meshready/io.hpp"
 
 #include <limits>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -28,6 +29,8 @@ inline void validate_soup_indices(const TriangleSoup& soup) {
 
 ImportedSoup read_stl_bytes(const std::vector<unsigned char>& data, const std::string& path);
 ImportedSoup read_ply_bytes(const std::vector<unsigned char>& data, const std::string& path);
+void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii);
+void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii);
 void write_stl_file(const std::string& path, const TriangleSoup& soup, bool ascii);
 void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii);
 

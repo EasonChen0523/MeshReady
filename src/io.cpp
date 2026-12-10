@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -81,12 +82,53 @@ void write_mesh(const std::string& path, const TriangleSoup& soup, MeshFormat fo
     throw std::runtime_error("unknown mesh format");
 }
 
-LoadedMesh load_mesh(const std::string& path) {
-    ImportedSoup imported = read_mesh(path);
+namespace {
+
+LoadedMesh mesh_from_imported(ImportedSoup imported) {
     LoadedMesh loaded;
     loaded.format = imported.format;
     loaded.mesh = HalfedgeMesh::from_soup(imported.soup, is_stl(imported.format));
     return loaded;
+}
+
+}  // namespace
+
+LoadedMesh load_mesh(const std::string& path) {
+    return mesh_from_imported(read_mesh(path));
+}
+
+LoadedMesh load_mesh_bytes(const std::vector<unsigned char>& data, const std::string& name) {
+    const std::string extension = extension_lower(name);
+    if (extension == ".stl") {
+        return mesh_from_imported(read_stl_bytes(data, name));
+    }
+    if (extension == ".ply") {
+        return mesh_from_imported(read_ply_bytes(data, name));
+    }
+    throw std::runtime_error("unsupported mesh extension (expected .stl or .ply): " + name);
+}
+
+std::vector<unsigned char> write_mesh_bytes(const TriangleSoup& soup, MeshFormat format) {
+    std::ostringstream out(std::ios::binary);
+    switch (format) {
+    case MeshFormat::StlAscii:
+        write_stl_stream(out, soup, true);
+        break;
+    case MeshFormat::StlBinary:
+        write_stl_stream(out, soup, false);
+        break;
+    case MeshFormat::PlyAscii:
+        write_ply_stream(out, soup, true);
+        break;
+    case MeshFormat::PlyBinaryLittleEndian:
+        write_ply_stream(out, soup, false);
+        break;
+    }
+    if (!out) {
+        throw std::runtime_error("failed to write mesh bytes");
+    }
+    const std::string text = out.str();
+    return std::vector<unsigned char>(text.begin(), text.end());
 }
 
 }  // namespace meshready

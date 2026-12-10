@@ -113,3 +113,32 @@ add_test(
           -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_rejected.stl
           -P ${CMAKE_SOURCE_DIR}/tests/mark_added_requires_ply.cmake)
+
+# Optional WebAssembly build of the same core. Native configures leave this
+# off, so the CLI and the tests never include Emscripten headers.
+option(MESHREADY_WASM "Build the in-browser repair module with Emscripten" OFF)
+if(MESHREADY_WASM)
+  if(NOT EMSCRIPTEN)
+    message(FATAL_ERROR "MESHREADY_WASM requires the Emscripten toolchain (emcmake)")
+  endif()
+  target_compile_options(meshready_core PRIVATE -fwasm-exceptions)
+  add_executable(meshready_wasm wasm/meshready_wasm.cpp)
+  target_link_libraries(meshready_wasm PRIVATE meshready_core)
+  meshready_warnings(meshready_wasm)
+  target_compile_options(meshready_wasm PRIVATE -fwasm-exceptions)
+  target_link_options(meshready_wasm PRIVATE
+    -fwasm-exceptions
+    --bind
+    "-sMODULARIZE=1"
+    "-sEXPORT_ES6=1"
+    "-sEXPORT_NAME=createMeshReady"
+    "SHELL:-sENVIRONMENT=web,worker,node"
+    "-sALLOW_MEMORY_GROWTH=1"
+    "-sINITIAL_MEMORY=67108864"
+    "-sMAXIMUM_MEMORY=2147483648"
+    "-sSTACK_SIZE=8388608"
+    "-sNO_EXIT_RUNTIME=1")
+  set_target_properties(meshready_wasm PROPERTIES
+    OUTPUT_NAME meshready
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/wasm")
+endif()

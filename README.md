@@ -83,7 +83,25 @@ Open the URL the server prints. Load demo shows a synthetic grid patch with two 
 
 Boundary edges are edges used by one triangle. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
 
-`.github/workflows/pages.yml` deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
+Repair runs the same `fill_small_holes` pipeline on the Before mesh. Set the max hole boundary (default 32) and click Repair. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
+
+`.github/workflows/pages.yml` builds that module and deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
+
+## In-browser repair build
+
+The WebAssembly module is not committed. CI uses Emscripten 7.0.4. Locally, install that SDK and activate it (`source emsdk_env.sh`), then:
+
+```bash
+./scripts/build_wasm.sh
+node scripts/wasm_smoke.mjs
+cd viewer && python3 -m http.server
+```
+
+`scripts/build_wasm.sh` configures a Release build with `emcmake` and copies `meshready.js` and `meshready.wasm` into `viewer/wasm/`. The smoke script repairs the synthetic demo patch and a one-triangle STL in Node.
+
+The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the bytes, fill holes, and write binary little-endian PLY with the per-face `added` property, plus the same JSON report as `--report`. Output coordinates are `float`, matching the CLI's binary PLY writer. Component removal and non-manifold repair are still stubs.
+
+Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file that size into Before still uses the page's parser on the main thread, and building the on-screen buffers can pause the view briefly when the result arrives. The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
 
 ![MeshReady viewer with the synthetic before and after meshes](viewer/demo/screenshot.png)
 

@@ -23,7 +23,7 @@
   <header>
     <div>
       <h1>MeshReady viewer</h1>
-      <p class="privacy">Your mesh and report files are read locally in this browser and are not uploaded.</p>
+      <p class="privacy">Your mesh and report files are read locally in this browser and are not uploaded. Repair runs here too when the WebAssembly build is present.</p>
     </div>
     <div class="actions">
       <button id="load-demo" type="button">Load demo</button>
@@ -36,7 +36,14 @@
     <label title="Edges used by exactly one triangle"><input id="boundary" type="checkbox" checked> <span class="swatch boundary"></span> Boundary edges</label>
     <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> <span class="swatch added"></span> Added faces</label>
     <span id="added-hint" class="hint"></span>
+    <span class="toolbar-gap"></span>
+    <label title="Fill boundary loops of at most this many edges on the Before mesh. 32 is a starting value for small holes. A larger value is slower when a long loop is filled.">
+      Max hole edges
+      <input id="max-edges" type="number" min="0" step="1" value="32" inputmode="numeric">
+    </label>
+    <button id="repair" type="button">Repair</button>
   </div>
+  <p id="repair-note" class="meta"></p>
   <p id="status" role="status"></p>
   <main>
     <section class="pane" id="before-pane">
@@ -65,6 +72,10 @@
         <label class="file">Choose JSON
           <input id="report-file" type="file" accept=".json,application/json">
         </label>
+      </div>
+      <div class="download-bar" id="download-bar" hidden>
+        <button id="download-ply" type="button">Download repaired PLY</button>
+        <button id="download-report" type="button">Download report.json</button>
       </div>
       <div id="report-body">
         <p class="meta">Optional. Drop the JSON file from meshready --report.</p>
