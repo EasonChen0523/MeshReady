@@ -4,14 +4,16 @@ MeshReady is a command-line tool for repairing triangle meshes stored as STL or 
 
 ## MVP
 
-The repair pipeline is:
+The repair pipeline runs in this order:
 
-- fill small holes
 - remove noise (small connected components)
 - fix non-manifold edges
+- fill small holes
 - write a repair report
 
-This version loads a mesh, can fill small holes, prints topology statistics for the mesh it writes, and writes that mesh. `remove_small_components` and `fix_non_manifold` are still stubs and do not modify the mesh. The optional JSON report records the statistics. Hole filling is `off` unless `--fill-holes` is set; the other two repairs are marked as stubs.
+This version loads a mesh, can remove small components, fix non-manifold edges, and fill small holes, prints topology statistics for the mesh it writes, and writes that mesh. The optional JSON report records the statistics and, for each repair pass, whether it was `off` or `applied` with its result counts. Component removal is `off` unless `--remove-small-components` is set, non-manifold repair is `off` unless `--fix-non-manifold` is set, and hole filling is `off` unless `--fill-holes` is set. The WebAssembly viewer still only runs hole filling; component removal and non-manifold repair are CLI-only for now.
+
+Output is written atomically: the mesh and the report are each written to a temporary file in the same directory and renamed over the destination, so a failure leaves the previous file untouched. The output and report paths must differ from the input path (and from each other), and both parent directories must exist; the tool refuses to run otherwise, before reading or repairing anything.
 
 ## Open surfaces
 
@@ -23,7 +25,7 @@ Some inputs, including intraoral scans, are open surfaces. Hole filling is inten
 - loops that touch non-manifold vertices or edges are skipped
 - the mesh is not forced watertight just because an outer boundary is the longest loop
 
-`docs/hole-filling.md` describes the triangulation. A useful threshold for small holes is 32 boundary edges. Keep it below the outer boundary length of an open surface so a later run does not close that boundary.
+`docs/hole-filling.md` describes the triangulation. A useful threshold for small holes is 32 boundary edges. Keep it below the outer boundary length of an open surface so a later run does not close that boundary. The maximum accepted value is 512 boundary edges; a lone loop that is the outer boundary of an already triangulated surface is skipped rather than filled.
 
 ## Design
 
@@ -50,25 +52,28 @@ meshready input.stl -o output.stl
 meshready input.ply -o output.ply --ascii
 meshready input.stl -o output.stl --report report.json
 meshready input.stl -o output.stl --fill-holes 32 --report report.json
+meshready input.ply -o output.ply --remove-small-components 2 --report report.json
 meshready before.ply -o after.ply --fill-holes 32 --mark-added --ascii --report report.json
 ```
 
 `--fill-holes` is off by default. `32` fills holes of up to 32 boundary edges and leaves longer boundaries unchanged.
 
-`--mark-added` writes a per-face `uchar` property named `added` on PLY output. `0` is a face that was already in the input. `1` is a face appended by this run (hole filling appends faces). The property is omitted unless the flag is set, so default PLY output stays the same. STL has no per-face properties; `--mark-added` with an `.stl` output is an error and does not write the file.
+`--remove-small-components <n>` removes every connected component with fewer than `n` faces. `1` or less removes nothing. With `--keep-largest` it keeps only the largest component instead (ties go to the lowest face index) and the `<n>` value is ignored. Removal runs before hole filling.
+
+`--mark-added` writes a per-face `uchar` property named `added` on PLY output. `0` is a face that was already in the input and survived component removal. `1` is a face appended by this run (hole filling appends faces). The property is omitted unless the flag is set, so default PLY output stays the same. STL has no per-face properties; `--mark-added` with an `.stl` output is an error and does not write the file.
 
 Supported formats:
 
 - STL, ASCII and binary
 - PLY, ASCII and binary little-endian, with vertex `x`/`y`/`z` and face `vertex_indices`. With `--mark-added`, faces also have `property uchar added`.
 
-Binary is the default output. `--ascii` writes the text variant. The format family follows the file extension (`.stl` or `.ply`).
+Binary is the default output. `--ascii` writes the text variant. The format family follows the file extension (`.stl` or `.ply`). Binary output stores coordinates as float32; ASCII keeps full double precision.
 
 STL has no vertex indices. On load, corners that share an exact position are welded so triangles become one connected mesh. PLY indices are kept as they are stored, including seams where two vertices share a position on purpose.
 
 ## Viewer
 
-`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, loaded from a pinned CDN URL in `viewer/index.html`. Mesh parsing is hand-written. The C++ tool does not link this library.
+`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, vendored unmodified under `viewer/vendor/` so the page loads no JavaScript from a third party; `viewer/index.html` also sets a Content-Security-Policy that only allows this page's own files. Mesh parsing is hand-written. The C++ tool does not link this library.
 
 Mesh files and the optional JSON report are read in the browser. They are not uploaded.
 
@@ -83,7 +88,7 @@ Open the URL the server prints. Load demo shows a synthetic grid patch with two 
 
 Boundary edges are edges used by one triangle. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
 
-Repair runs the same `fill_small_holes` pipeline on the Before mesh. Set the max hole boundary (default 32) and click Repair. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
+Repair runs the same `fill_small_holes` pipeline on the Before mesh. Set the max hole boundary (default 32) and click Repair. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker, and Cancel repair stops it by terminating the worker and starting fresh on the next repair. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
 
 `.github/workflows/pages.yml` builds that module and deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
 
@@ -99,9 +104,9 @@ cd viewer && python3 -m http.server
 
 `scripts/build_wasm.sh` configures a Release build with `emcmake` and copies `meshready.js` and `meshready.wasm` into `viewer/wasm/`. The smoke script repairs the synthetic demo patch and a one-triangle STL in Node.
 
-The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the bytes, fill holes, and write binary little-endian PLY with the per-face `added` property, plus the same JSON report as `--report`. Output coordinates are `float`, matching the CLI's binary PLY writer. Component removal and non-manifold repair are still stubs.
+The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the bytes, fill holes, and write binary little-endian PLY with the per-face `added` property, plus the same JSON report as `--report`. Output coordinates are `float`, matching the CLI's binary PLY writer. It runs hole filling only: it does not run component removal or non-manifold repair, so its JSON report says `"off"` for both. Non-manifold repair exists in the core library and the CLI; the WASM binding simply does not call it yet.
 
-Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file that size into Before still uses the page's parser on the main thread, and building the on-screen buffers can pause the view briefly when the result arrives. The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
+Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file into Before parses it in a separate worker, so the page stays responsive, and building the on-screen buffers can pause the view briefly when the result arrives. Files over 100 MB ask for confirmation before loading, and in-browser repair refuses them outright with a clear error (use the command-line tool for those). The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. The maximum accepted value is 512, and loops longer than that are skipped. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
 
 ![MeshReady viewer with the synthetic before and after meshes](viewer/demo/screenshot.png)
 

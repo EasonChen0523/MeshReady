@@ -2,6 +2,8 @@
 
 #include "meshready/types.hpp"
 
+#include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace meshready {
@@ -74,8 +76,16 @@ public:
     // single boundary half-edge running in the opposite direction; it becomes
     // the twin. Returns false if a vertex is repeated or out of range, or if
     // any edge is already manifold, non-manifold, or wound the same way.
-    // Throws std::logic_error if the mesh invariants do not hold afterward.
+    // This does not run the full invariant check: callers that append many
+    // triangles (hole filling) call validate_invariants() once per batch
+    // instead, so appending stays O(1) per edge instead of O(mesh size).
     bool add_triangle(int v0, int v1, int v2);
+
+    // Check every half-edge invariant, including the edge lookup index.
+    // Throws std::logic_error on the first broken invariant. Repair passes
+    // call this once per pass (for example at the end of fill_small_holes)
+    // rather than after every added triangle.
+    void validate_invariants() const { validate(); }
 
     std::vector<NonManifoldEdge> non_manifold_edges() const;
 
@@ -119,6 +129,10 @@ private:
     std::vector<Halfedge> halfedges_;
     std::vector<Face> faces_;
     std::vector<Edge> edges_;
+    // Undirected edge key (same edge_key() as from_soup()) to edge index.
+    // Built by from_soup() and kept in step by add_triangle(), so appending
+    // a triangle finds its edges in O(1) instead of scanning all edges.
+    std::unordered_map<std::uint64_t, int> edge_index_;
     int skipped_degenerate_faces_ = 0;
 };
 

@@ -188,6 +188,12 @@ HalfedgeMesh HalfedgeMesh::from_soup(const TriangleSoup& soup, bool weld_exact_p
     }
     mesh.skipped_degenerate_faces_ += skipped_degenerate_faces;
 
+    mesh.edge_index_.reserve(mesh.edges_.size() * 2 + 1);
+    for (int index = 0; index < static_cast<int>(mesh.edges_.size()); ++index) {
+        const Edge& edge = mesh.edges_[static_cast<std::size_t>(index)];
+        mesh.edge_index_.emplace(edge_key(edge.v0, edge.v1), index);
+    }
+
     mesh.validate();
     return mesh;
 }
@@ -480,14 +486,9 @@ bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
     for (int c = 0; c < 3; ++c) {
         const int start = corner[c];
         const int end = corner[(c + 1) % 3];
-        const int lo = std::min(start, end);
-        const int hi = std::max(start, end);
-        for (int index = 0; index < static_cast<int>(edges_.size()); ++index) {
-            const Edge& edge = edges_[static_cast<std::size_t>(index)];
-            if (edge.v0 == lo && edge.v1 == hi) {
-                edge_index[c] = index;
-                break;
-            }
+        const auto found = edge_index_.find(edge_key(start, end));
+        if (found != edge_index_.end()) {
+            edge_index[c] = found->second;
         }
         if (edge_index[c] < 0) {
             continue;
@@ -533,8 +534,10 @@ bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
             created.halfedges.push_back(halfedge);
             created.faces.push_back(face_index);
             const int created_index = static_cast<int>(edges_.size());
+            const std::uint64_t created_key = edge_key(created.v0, created.v1);
             halfedges_[static_cast<std::size_t>(halfedge)].edge = created_index;
             edges_.push_back(std::move(created));
+            edge_index_.emplace(created_key, created_index);
         } else {
             Edge& edge = edges_[static_cast<std::size_t>(edge_index[c])];
             const int existing = opposite[c];
@@ -547,7 +550,8 @@ bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
             edge.faces.push_back(face_index);
         }
     }
-    validate();
+    // No validate() here: it is O(mesh size) and this runs once per added
+    // triangle. Callers validate once per batch with validate_invariants().
     return true;
 }
 
@@ -680,6 +684,17 @@ void HalfedgeMesh::validate() const {
         const Edge& edge = edges_[static_cast<std::size_t>(halfedge.edge)];
         if (edge.non_manifold || edge.face_count != 2) {
             invariant("twin on a non-manifold edge");
+        }
+    }
+
+    if (static_cast<int>(edge_index_.size()) != edge_n) {
+        invariant("edge index size");
+    }
+    for (int edge_index = 0; edge_index < edge_n; ++edge_index) {
+        const Edge& edge = edges_[static_cast<std::size_t>(edge_index)];
+        const auto found = edge_index_.find(edge_key(edge.v0, edge.v1));
+        if (found == edge_index_.end() || found->second != edge_index) {
+            invariant("edge index");
         }
     }
 

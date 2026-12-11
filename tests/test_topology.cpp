@@ -10,6 +10,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@ namespace {
 using meshready::HalfedgeMesh;
 using meshready::MeshStats;
 using meshready::TriangleSoup;
+using meshready::Vec3;
 
 void expect_stats(const HalfedgeMesh& mesh, int vertices, int faces, int edges, int loops,
                   int components, int non_manifold, const char* file, int line) {
@@ -202,21 +204,247 @@ void test_fixtures() {
     EXPECT_STATS(fan.mesh, 5, 3, 7, 0, 1, 1);
 }
 
-void test_repair_stubs() {
-    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_nonmanifold_fan(), false);
-    const auto before = mesh.to_soup();
-    const auto stats_before = mesh.stats();
-    const auto holes = meshready::fill_small_holes(mesh, 8);
-    const auto removed = meshready::remove_small_components(mesh, 10, true);
-    const auto fixed = meshready::fix_non_manifold(mesh);
-    EXPECT_EQ(holes.holes_filled, 0);
-    EXPECT_EQ(holes.faces_added, 0);
+// Open cube (10 faces) plus one stray triangle far away: the stray is the
+// only component smaller than 2 faces.
+TriangleSoup make_open_cube_with_stray() {
+    TriangleSoup soup = make_open_cube();
+    soup.vertices.push_back(Vec3{5, 5, 5});
+    soup.vertices.push_back(Vec3{6, 5, 5});
+    soup.vertices.push_back(Vec3{5, 6, 5});
+    soup.faces.push_back({8, 9, 10});
+    return soup;
+}
+
+void test_remove_small_components_two_triangles() {
+    const std::string root = MESHREADY_SOURCE_DIR;
+    const auto loaded = meshready::load_mesh(root + "/data/synthetic/two_triangles.ply");
+    HalfedgeMesh removed_all = loaded.mesh;
+    const auto all = meshready::remove_small_components(removed_all, 2, false);
+    EXPECT_EQ(all.components_removed, 2);
+    EXPECT_EQ(all.faces_removed, 2);
+    EXPECT_STATS(removed_all, 0, 0, 0, 0, 0, 0);
+    EXPECT_EQ(removed_all.to_soup().vertices.size(), std::size_t{0});
+    EXPECT_EQ(removed_all.to_soup().faces.size(), std::size_t{0});
+
+    HalfedgeMesh kept_one = loaded.mesh;
+    const auto kept = meshready::remove_small_components(kept_one, 2, true);
+    EXPECT_EQ(kept.components_removed, 1);
+    EXPECT_EQ(kept.faces_removed, 1);
+    EXPECT_STATS(kept_one, 3, 1, 3, 1, 1, 0);
+    // Tie between two 1-face components goes to the lowest face index.
+    EXPECT(kept_one.to_soup().faces[0] == make_two_triangles().faces[0]);
+}
+
+void test_remove_small_components_keeps_large() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube_with_stray(), false);
+    EXPECT_STATS(mesh, 11, 11, 20, 2, 2, 0);
+    const auto removed = meshready::remove_small_components(mesh, 2, false);
+    EXPECT_EQ(removed.components_removed, 1);
+    EXPECT_EQ(removed.faces_removed, 1);
+    EXPECT_STATS(mesh, 8, 10, 17, 1, 1, 0);
+    // Only the stray triangle's vertices are gone; the cube is untouched.
+    EXPECT(mesh.to_soup().vertices == make_open_cube().vertices);
+    EXPECT(mesh.to_soup().faces == make_open_cube().faces);
+
+    HalfedgeMesh untouched = HalfedgeMesh::from_soup(make_open_cube_with_stray(), false);
+    const auto none = meshready::remove_small_components(untouched, 1, false);
+    EXPECT_EQ(none.components_removed, 0);
+    EXPECT_EQ(none.faces_removed, 0);
+    EXPECT_STATS(untouched, 11, 11, 20, 2, 2, 0);
+}
+
+void test_remove_small_components_vertex_touching() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_vertex_touching_triangles(), false);
+    EXPECT_STATS(mesh, 5, 2, 6, 2, 2, 0);
+    const auto removed = meshready::remove_small_components(mesh, 2, true);
+    EXPECT_EQ(removed.components_removed, 1);
+    EXPECT_EQ(removed.faces_removed, 1);
+    EXPECT_STATS(mesh, 3, 1, 3, 1, 1, 0);
+    EXPECT(mesh.to_soup().faces[0] == make_vertex_touching_triangles().faces[0]);
+}
+
+void test_remove_small_components_empty() {
+    HalfedgeMesh empty = HalfedgeMesh::from_soup(TriangleSoup{}, false);
+    const auto removed = meshready::remove_small_components(empty, 2, false);
     EXPECT_EQ(removed.components_removed, 0);
     EXPECT_EQ(removed.faces_removed, 0);
+    EXPECT_STATS(empty, 0, 0, 0, 0, 0, 0);
+    const auto kept = meshready::remove_small_components(empty, 2, true);
+    EXPECT_EQ(kept.components_removed, 0);
+    EXPECT_EQ(kept.faces_removed, 0);
+}
+
+void test_remove_then_fill() {
+    // Removal runs before hole filling: the stray is gone, then the cube's
+    // 4-edge hole is filled, and filling after removal is not a no-op crash
+    // on the rebuilt mesh.
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_open_cube_with_stray(), false);
+    const auto removed = meshready::remove_small_components(mesh, 2, false);
+    EXPECT_EQ(removed.faces_removed, 1);
+    const auto filled = meshready::fill_small_holes(mesh, 4);
+    EXPECT_EQ(filled.holes_filled, 1);
+    EXPECT_EQ(filled.faces_added, 2);
+    EXPECT_STATS(mesh, 8, 12, 18, 0, 1, 0);
+
+    // Removing everything leaves an empty mesh; filling it is a no-op.
+    HalfedgeMesh gone = HalfedgeMesh::from_soup(make_two_triangles(), false);
+    (void)meshready::remove_small_components(gone, 2, false);
+    EXPECT_EQ(gone.face_count(), 0);
+    const auto no_holes = meshready::fill_small_holes(gone, 8);
+    EXPECT_EQ(no_holes.holes_filled, 0);
+    EXPECT_EQ(no_holes.faces_added, 0);
+    EXPECT_EQ(gone.face_count(), 0);
+}
+
+// Splitting only duplicates coordinates: the set of distinct coordinates
+// must be unchanged, and each coordinate must appear at least as often
+// afterwards as before (extra copies are the splits).
+void expect_same_geometry_multiset(const TriangleSoup& before, const TriangleSoup& after) {
+    const auto counts = [](const std::vector<Vec3>& vertices) {
+        std::map<std::array<double, 3>, int> tally;
+        for (const Vec3& vertex : vertices) {
+            ++tally[{vertex.x, vertex.y, vertex.z}];
+        }
+        return tally;
+    };
+    const auto before_counts = counts(before.vertices);
+    const auto after_counts = counts(after.vertices);
+    bool ok = before_counts.size() == after_counts.size();
+    if (ok) {
+        for (const auto& entry : before_counts) {
+            const auto found = after_counts.find(entry.first);
+            if (found == after_counts.end() || found->second < entry.second) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (!ok) {
+        std::cerr << "geometry multiset differs: before " << before.vertices.size() << " vertices, after "
+                  << after.vertices.size() << "\n";
+        ++g_failures;
+    }
+}
+
+void test_fix_non_manifold_fan() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_nonmanifold_fan(), false);
+    EXPECT_STATS(mesh, 5, 3, 7, 0, 1, 1);
+    const TriangleSoup before = mesh.to_soup();
+    const auto fixed = meshready::fix_non_manifold(mesh);
+    EXPECT_EQ(fixed.non_manifold_edges_fixed, 1);
+    // Three faces shared one edge; each face gets its own copies of both
+    // endpoints, so the mesh becomes three isolated triangles.
+    EXPECT_STATS(mesh, 9, 3, 9, 3, 3, 0);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    expect_same_geometry_multiset(before, mesh.to_soup());
+    // A second call is a no-op.
+    const auto stats_after = mesh.stats();
+    const TriangleSoup soup_after = mesh.to_soup();
+    const auto again = meshready::fix_non_manifold(mesh);
+    EXPECT_EQ(again.non_manifold_edges_fixed, 0);
+    EXPECT(mesh.stats() == stats_after);
+    EXPECT(mesh.to_soup().vertices == soup_after.vertices);
+    EXPECT(mesh.to_soup().faces == soup_after.faces);
+}
+
+void test_fix_non_manifold_same_direction() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_same_direction_pair(), false);
+    EXPECT_STATS(mesh, 4, 2, 5, 0, 1, 1);
+    const TriangleSoup before = mesh.to_soup();
+    const auto fixed = meshready::fix_non_manifold(mesh);
+    EXPECT_EQ(fixed.non_manifold_edges_fixed, 1);
+    // The two faces used edge 0-1 in the same direction, so they no longer
+    // share it: two isolated triangles.
+    EXPECT_STATS(mesh, 6, 2, 6, 2, 2, 0);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    expect_same_geometry_multiset(before, mesh.to_soup());
+    const auto again = meshready::fix_non_manifold(mesh);
+    EXPECT_EQ(again.non_manifold_edges_fixed, 0);
+    EXPECT_STATS(mesh, 6, 2, 6, 2, 2, 0);
+}
+
+void test_fix_non_manifold_manifold_unchanged() {
+    HalfedgeMesh tetra = HalfedgeMesh::from_soup(make_tetrahedron(), false);
+    const auto tetra_stats = tetra.stats();
+    const TriangleSoup tetra_soup = tetra.to_soup();
+    const auto tetra_fixed = meshready::fix_non_manifold(tetra);
+    EXPECT_EQ(tetra_fixed.non_manifold_edges_fixed, 0);
+    EXPECT(tetra.stats() == tetra_stats);
+    EXPECT(tetra.to_soup().vertices == tetra_soup.vertices);
+    EXPECT(tetra.to_soup().faces == tetra_soup.faces);
+
+    HalfedgeMesh cube = HalfedgeMesh::from_soup(make_cube(), false);
+    const auto cube_stats = cube.stats();
+    const TriangleSoup cube_soup = cube.to_soup();
+    const auto cube_fixed = meshready::fix_non_manifold(cube);
+    EXPECT_EQ(cube_fixed.non_manifold_edges_fixed, 0);
+    EXPECT(cube.stats() == cube_stats);
+    EXPECT(cube.to_soup().vertices == cube_soup.vertices);
+    EXPECT(cube.to_soup().faces == cube_soup.faces);
+}
+
+void test_fix_non_manifold_empty() {
+    HalfedgeMesh empty = HalfedgeMesh::from_soup(TriangleSoup{}, false);
+    const auto fixed = meshready::fix_non_manifold(empty);
     EXPECT_EQ(fixed.non_manifold_edges_fixed, 0);
-    EXPECT(mesh.stats() == stats_before);
-    EXPECT(mesh.to_soup().vertices == before.vertices);
-    EXPECT(mesh.to_soup().faces == before.faces);
+    EXPECT_STATS(empty, 0, 0, 0, 0, 0, 0);
+}
+
+// Reverse of test_nonmanifold_loops_are_skipped in test_holes.cpp: the same
+// setups, but fixing first lets the previously skipped loops be filled.
+void test_fix_then_fill() {
+    // Vertex-touch case: one extra triangle shares only vertex 4 with the
+    // open cube, so there is no non-manifold edge, only a pinched vertex.
+    // Filling before fixing skips both loops; after fixing, vertex 4 is
+    // split in two, the 3-edge loop fills, and the 4-edge cube hole is kept
+    // as the largest loop.
+    TriangleSoup vertex_touch = make_open_cube();
+    vertex_touch.vertices.push_back(Vec3{-1, 0, 1});
+    vertex_touch.vertices.push_back(Vec3{-1, -1, 1});
+    vertex_touch.faces.push_back({4, 8, 9});
+    HalfedgeMesh vertexed = HalfedgeMesh::from_soup(vertex_touch, false);
+    const auto skipped = meshready::fill_small_holes(vertexed, 32);
+    EXPECT_EQ(skipped.holes_filled, 0);
+    HalfedgeMesh fixed_vertexed = HalfedgeMesh::from_soup(vertex_touch, false);
+    const auto vertex_fix = meshready::fix_non_manifold(fixed_vertexed);
+    EXPECT_EQ(vertex_fix.non_manifold_edges_fixed, 0);
+    EXPECT_EQ(fixed_vertexed.vertex_count(), 11);
+    EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
+    const auto filled_vertexed = meshready::fill_small_holes(fixed_vertexed, 32);
+    EXPECT_EQ(filled_vertexed.holes_filled, 1);
+    EXPECT_EQ(filled_vertexed.faces_added, 1);
+    EXPECT_EQ(fixed_vertexed.boundary_loop_count(), 1);
+    EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
+
+    // Edge-touch case: three extra triangles share edge 4-8 with each
+    // other, so that edge is non-manifold and the cube hole is skipped.
+    // After fixing, the three fan triangles are isolated, so the first fill
+    // closes their 3-edge loops and keeps the 4-edge cube hole; a second
+    // fill then closes the cube hole as a lone loop.
+    TriangleSoup edge_touch = make_open_cube();
+    edge_touch.vertices.push_back(Vec3{-1, -1, 2});
+    edge_touch.vertices.push_back(Vec3{-1, 0, 2});
+    edge_touch.vertices.push_back(Vec3{-2, -1, 2});
+    edge_touch.vertices.push_back(Vec3{-1, -2, 2});
+    edge_touch.faces.push_back({4, 8, 9});
+    edge_touch.faces.push_back({4, 8, 10});
+    edge_touch.faces.push_back({4, 8, 11});
+    HalfedgeMesh edged = HalfedgeMesh::from_soup(edge_touch, false);
+    const auto edge_skipped = meshready::fill_small_holes(edged, 32);
+    EXPECT_EQ(edge_skipped.holes_filled, 0);
+    HalfedgeMesh fixed_edged = HalfedgeMesh::from_soup(edge_touch, false);
+    const auto edge_fix = meshready::fix_non_manifold(fixed_edged);
+    EXPECT_EQ(edge_fix.non_manifold_edges_fixed, 1);
+    EXPECT_STATS(fixed_edged, 17, 13, 26, 4, 4, 0);
+    const auto first_fill = meshready::fill_small_holes(fixed_edged, 32);
+    EXPECT_EQ(first_fill.holes_filled, 3);
+    EXPECT_EQ(first_fill.faces_added, 3);
+    EXPECT_EQ(fixed_edged.boundary_loop_count(), 1);
+    const auto second_fill = meshready::fill_small_holes(fixed_edged, 32);
+    EXPECT_EQ(second_fill.holes_filled, 1);
+    EXPECT_EQ(second_fill.faces_added, 2);
+    EXPECT_EQ(fixed_edged.boundary_loop_count(), 0);
+    EXPECT_EQ(fixed_edged.non_manifold_edge_count(), 0);
 }
 
 }  // namespace
@@ -230,7 +458,16 @@ int main() {
     test_weld();
     test_degenerate_and_errors();
     test_fixtures();
-    test_repair_stubs();
+    test_remove_small_components_two_triangles();
+    test_remove_small_components_keeps_large();
+    test_remove_small_components_vertex_touching();
+    test_remove_small_components_empty();
+    test_remove_then_fill();
+    test_fix_non_manifold_fan();
+    test_fix_non_manifold_same_direction();
+    test_fix_non_manifold_manifold_unchanged();
+    test_fix_non_manifold_empty();
+    test_fix_then_fill();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

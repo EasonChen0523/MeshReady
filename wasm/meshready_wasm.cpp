@@ -2,9 +2,14 @@
 //
 // This is the only file that includes Emscripten. The core library stays on
 // the C++17 standard library; Emscripten is the compiler that produces the
-// WebAssembly module, not a mesh library. The function below is the same
-// pipeline as the CLI with --fill-holes and --mark-added, and it always
-// writes binary little-endian PLY.
+// WebAssembly module, not a mesh library. The function below runs hole
+// filling, like the CLI with --fill-holes and --mark-added, and it always
+// writes binary little-endian PLY. When the caller asks to remove floating
+// components, it first keeps only the largest component (the CLI's
+// --keep-largest), before hole filling, matching the CLI pipeline order.
+// It does not run non-manifold repair, unlike the full CLI pipeline, and
+// its JSON report says "off" for that pass. Non-manifold repair exists in
+// the core library and the CLI; the WASM binding simply does not call it yet.
 
 #include "meshready/io.hpp"
 #include "meshready/repair.hpp"
@@ -21,6 +26,12 @@
 
 namespace {
 
+// Largest input the WebAssembly entry point accepts, matching the viewer
+// limit in viewer/js/parse.js (MAX_MESH_BYTES). Checked before the bytes
+// are copied into WebAssembly memory, so an oversized file is rejected
+// instead of growing the module towards its 2 GB memory cap.
+constexpr std::size_t kMaxInputBytes = 100 * 1024 * 1024;
+
 std::string repaired_filename(const std::string& filename) {
     const std::size_t slash = filename.find_last_of("/\\");
     const std::string base = slash == std::string::npos ? filename : filename.substr(slash + 1);
@@ -32,7 +43,7 @@ std::string repaired_filename(const std::string& filename) {
     return stem + "-repaired.ply";
 }
 
-std::vector<unsigned char> bytes_from_js(const emscripten::val& input) {
+std::size_t input_byte_length(const emscripten::val& input) {
     if (input.isNull() || input.isUndefined()) {
         throw std::runtime_error("mesh bytes are missing");
     }
@@ -40,7 +51,15 @@ std::vector<unsigned char> bytes_from_js(const emscripten::val& input) {
     if (input["length"].isUndefined()) {
         view = emscripten::val::global("Uint8Array").new_(input);
     }
-    const std::size_t length = view["length"].as<std::size_t>();
+    return view["length"].as<std::size_t>();
+}
+
+std::vector<unsigned char> bytes_from_js(const emscripten::val& input) {
+    const std::size_t length = input_byte_length(input);
+    emscripten::val view = input;
+    if (input["length"].isUndefined()) {
+        view = emscripten::val::global("Uint8Array").new_(input);
+    }
     std::vector<unsigned char> bytes(length);
     if (length == 0) {
         return bytes;
@@ -70,24 +89,36 @@ emscripten::val failure(const std::string& message) {
 }
 
 emscripten::val repair_mesh(const emscripten::val& input, const std::string& filename,
-                            int max_boundary_edges) {
+                            int max_boundary_edges, bool remove_floating) {
     try {
         if (max_boundary_edges < 0) {
             throw std::runtime_error("max boundary edges must be a non-negative integer");
         }
+        if (max_boundary_edges > meshready::kMaxBoundaryEdges) {
+            throw std::runtime_error("max boundary edges must be at most 512");
+        }
         if (filename.empty()) {
             throw std::runtime_error("a file name with a .stl or .ply extension is required");
+        }
+        if (input_byte_length(input) > kMaxInputBytes) {
+            throw std::runtime_error("mesh file is too large for in-browser repair (limit 100 MB)");
         }
         const std::vector<unsigned char> bytes = bytes_from_js(input);
         meshready::LoadedMesh loaded = meshready::load_mesh_bytes(bytes, filename);
         meshready::HalfedgeMesh mesh = std::move(loaded.mesh);
+        // Floating fragments have their own boundary loops, which hole
+        // filling cannot patch; remove them first when asked, keeping only
+        // the largest component, as the CLI does before filling.
+        meshready::RepairReport remove_report;
+        if (remove_floating) {
+            remove_report = meshready::remove_small_components(mesh, 0, true);
+        }
         // Hole filling only appends faces, so indices below this count are the
-        // input faces and anything after them was added by this run.
+        // faces that survived removal and anything after them was added by
+        // this run.
         const int faces_before_repair = mesh.face_count();
         const meshready::RepairReport fill_report =
             meshready::fill_small_holes(mesh, max_boundary_edges);
-        (void)meshready::remove_small_components(mesh, 0, false);
-        (void)meshready::fix_non_manifold(mesh);
 
         const meshready::MeshStats stats = mesh.stats();
         meshready::TriangleSoup soup = mesh.to_soup();
@@ -114,6 +145,9 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
         report.fill_holes_applied = true;
         report.fill_holes = fill_report;
+        report.remove_small_components_applied = remove_floating;
+        report.remove_small_components = remove_report;
+        report.fix_non_manifold_applied = false;
 
         emscripten::val result = emscripten::val::object();
         result.set("ok", true);

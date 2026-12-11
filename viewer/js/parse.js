@@ -4,6 +4,11 @@
 // PLY indices are kept as stored. An integer per-face property named `added`
 // is returned when the file has one; other extra properties are skipped.
 
+// Largest mesh file the viewer and the WebAssembly entry point accept
+// without asking first. The same 100 MB limit is enforced in
+// wasm/meshready_wasm.cpp so the two sides cannot drift apart.
+export const MAX_MESH_BYTES = 100 * 1024 * 1024;
+
 const FLOAT_TOKEN = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
 const INT_TOKEN = /^[-+]?\d+$/;
 

@@ -114,6 +114,112 @@ add_test(
           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_rejected.stl
           -P ${CMAKE_SOURCE_DIR}/tests/mark_added_requires_ply.cmake)
 
+add_test(
+  NAME cli_remove_small_components_two_triangles
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed.ply
+          --remove-small-components 2
+          --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_report.json)
+set_tests_properties(cli_remove_small_components_two_triangles PROPERTIES PASS_REGULAR_EXPRESSION "faces: 0")
+
+add_test(
+  NAME cli_remove_small_components_keeps_tetrahedron
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_kept.stl
+          --remove-small-components 2)
+set_tests_properties(cli_remove_small_components_keeps_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION "faces: 4")
+
+add_test(
+  NAME cli_remove_small_components_mark_added
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_marked.ply
+          --remove-small-components 2
+          --fill-holes 8
+          --mark-added
+          --ascii)
+set_tests_properties(cli_remove_small_components_mark_added PROPERTIES PASS_REGULAR_EXPRESSION "mark_added: 0")
+
+add_test(
+  NAME cli_fix_non_manifold_fan
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed.stl
+          --fix-non-manifold
+          --report ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed_report.json)
+set_tests_properties(cli_fix_non_manifold_fan PROPERTIES PASS_REGULAR_EXPRESSION
+  "non_manifold_edges: 0;faces: 3")
+
+add_test(
+  NAME cli_fix_non_manifold_tetrahedron
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fixed.stl
+          --fix-non-manifold)
+set_tests_properties(cli_fix_non_manifold_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION
+  "vertices: 4;non_manifold_edges: 0")
+
+add_test(
+  NAME cli_help_fix_non_manifold
+  COMMAND meshready --help)
+set_tests_properties(cli_help_fix_non_manifold PROPERTIES PASS_REGULAR_EXPRESSION "--fix-non-manifold")
+
+add_test(
+  NAME cli_help_remove_small_components
+  COMMAND meshready --help)
+set_tests_properties(cli_help_remove_small_components PROPERTIES PASS_REGULAR_EXPRESSION "--remove-small-components")
+
+add_test(
+  NAME cli_atomic_bad_report_dir
+  COMMAND ${CMAKE_COMMAND}
+          -DMODE=bad_report_dir
+          -DPROG=$<TARGET_FILE:meshready>
+          -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/atomic_bad_report_out.stl
+          -DREPORT=${CMAKE_CURRENT_BINARY_DIR}/no_such_dir/report.json
+          -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/atomic_writes.cmake)
+
+add_test(
+  NAME cli_atomic_same_input_output
+  COMMAND ${CMAKE_COMMAND}
+          -DMODE=same_input_output
+          -DPROG=$<TARGET_FILE:meshready>
+          -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/atomic_same_path_unused.stl
+          -DREPORT=${CMAKE_CURRENT_BINARY_DIR}/atomic_same_path_report.json
+          -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/atomic_writes.cmake)
+
+add_test(
+  NAME cli_atomic_report_is_directory
+  COMMAND ${CMAKE_COMMAND}
+          -DMODE=report_is_directory
+          -DPROG=$<TARGET_FILE:meshready>
+          -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/atomic_report_dir_out.stl
+          -DREPORT=${CMAKE_CURRENT_BINARY_DIR}/atomic_report_dir
+          -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/atomic_writes.cmake)
+
+add_test(
+  NAME cli_fill_holes_too_large
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_too_large.stl
+          --fill-holes 513)
+set_tests_properties(cli_fill_holes_too_large PROPERTIES WILL_FAIL TRUE)
+
+add_test(
+  NAME cli_fill_holes_max_accepted
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_max.stl
+          --fill-holes 512)
+set_tests_properties(cli_fill_holes_max_accepted PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+
 # Optional WebAssembly build of the same core. Native configures leave this
 # off, so the CLI and the tests never include Emscripten headers.
 option(MESHREADY_WASM "Build the in-browser repair module with Emscripten" OFF)

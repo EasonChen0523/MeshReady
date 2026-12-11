@@ -1,7 +1,10 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -116,6 +119,40 @@ inline void write_f32_le(std::ostream& out, float value) {
 
 inline void check_stream(const std::ostream& out, const std::string& path) {
     if (!out) {
+        throw std::runtime_error("failed to write " + path);
+    }
+}
+
+// Unique temporary path next to `path`, in the same directory, so renaming
+// it over `path` stays on one filesystem. The caller writes the temp file,
+// flushes and checks the stream, then commits it with commit_temp_file().
+// On any failure the destination is left untouched and the temp file is
+// removed with remove_temp_file().
+inline std::string temp_path_for(const std::string& path) {
+    static std::atomic<unsigned long long> counter{0};
+    const unsigned long long stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const std::string candidate =
+            path + ".tmp-" + std::to_string(stamp + counter.fetch_add(1, std::memory_order_relaxed));
+        std::error_code ec;
+        if (!std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    throw std::runtime_error("could not find a free temporary path for " + path);
+}
+
+inline void remove_temp_file(const std::string& temp_path) {
+    std::error_code ec;
+    std::filesystem::remove(temp_path, ec);
+}
+
+inline void commit_temp_file(const std::string& temp_path, const std::string& path) {
+    std::error_code ec;
+    std::filesystem::rename(temp_path, path, ec);
+    if (ec) {
+        remove_temp_file(temp_path);
         throw std::runtime_error("failed to write " + path);
     }
 }

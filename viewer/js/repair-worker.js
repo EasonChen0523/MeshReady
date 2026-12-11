@@ -2,7 +2,7 @@
 // reads back PLY bytes, the JSON report, and arrays the viewer can draw.
 // Nothing in this worker is uploaded.
 
-import { boundaryEdges, parseMesh } from "./parse.js";
+import { boundaryEdges, MAX_MESH_BYTES, parseMesh } from "./parse.js";
 
 let modulePromise = null;
 let chain = Promise.resolve();
@@ -46,9 +46,9 @@ async function handle(message) {
     if (!message || message.type === "ping") {
         try {
             await loadModule();
-            self.postMessage({ type: "ping", id: message.id, ok: true });
+            globalThis.postMessage({ type: "ping", id: message.id, ok: true });
         } catch (error) {
-            self.postMessage({
+            globalThis.postMessage({
                 type: "ping",
                 id: message.id,
                 ok: false,
@@ -60,11 +60,27 @@ async function handle(message) {
     if (message.type !== "repair") {
         return;
     }
+    // Reject oversized input before loading the WebAssembly module or
+    // copying the bytes into its memory. The same 100 MB limit is checked
+    // in the main thread and again inside repairMesh(); this is the
+    // earliest point that can stop a repair the main thread did not start.
+    // Cancellation is done by the main thread with worker.terminate(),
+    // because a synchronous repairMesh() call cannot process a message
+    // while it runs.
+    if (message.bytes && message.bytes.byteLength > MAX_MESH_BYTES) {
+        globalThis.postMessage({
+            type: "repair",
+            id: message.id,
+            ok: false,
+            error: `Mesh file is too large for in-browser repair (limit 100 MB, got ${(message.bytes.byteLength / (1024 * 1024)).toFixed(1)} MB).`,
+        });
+        return;
+    }
     let ready;
     try {
         ready = await loadModule();
     } catch (error) {
-        self.postMessage({
+        globalThis.postMessage({
             type: "repair",
             id: message.id,
             ok: false,
@@ -74,9 +90,10 @@ async function handle(message) {
     }
     try {
         const input = new Uint8Array(message.bytes);
-        const result = ready.repairMesh(input, message.filename, message.maxBoundaryEdges | 0);
+        const result = ready.repairMesh(input, message.filename, message.maxBoundaryEdges | 0,
+            Boolean(message.removeFloating));
         if (!result || !result.ok) {
-            self.postMessage({
+            globalThis.postMessage({
                 type: "repair",
                 id: message.id,
                 ok: false,
@@ -108,7 +125,7 @@ async function handle(message) {
                 transfers.push(mesh.added.buffer);
             }
         }
-        self.postMessage({
+        globalThis.postMessage({
             type: "repair",
             id: message.id,
             ok: true,
@@ -119,7 +136,7 @@ async function handle(message) {
             mesh,
         }, transfers);
     } catch (error) {
-        self.postMessage({
+        globalThis.postMessage({
             type: "repair",
             id: message.id,
             ok: false,
@@ -128,7 +145,7 @@ async function handle(message) {
     }
 }
 
-self.onmessage = (event) => {
+globalThis.onmessage = (event) => {
     const message = event.data;
     chain = chain.then(() => handle(message)).catch(() => {});
 };

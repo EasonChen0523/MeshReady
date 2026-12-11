@@ -53,7 +53,38 @@ export function createViewport(canvas) {
     const controls = new OrbitControls(camera, canvas);
     controls.target.set(0, 0, 0);
     controls.enableDamping = false;
+    // Inspecting a small hole in a large scan needs the wheel to zoom
+    // toward the cursor, not the model centre, and panning that follows
+    // the screen instead of the ground plane.
+    controls.zoomToCursor = true;
+    controls.screenSpacePanning = true;
+    controls.rotateSpeed = 0.9;
+    controls.zoomSpeed = 1.15;
+    controls.panSpeed = 0.9;
     controls.update();
+
+    // Double-click a point on the mesh to make it the orbit centre and
+    // move halfway closer, so a hole can be centred without panning.
+    const raycaster = new THREE.Raycaster();
+    canvas.addEventListener("dblclick", (event) => {
+        const rect = canvas.getBoundingClientRect();
+        const pointer = new THREE.Vector2(
+            ((event.clientX - rect.left) / rect.width) * 2 - 1,
+            -((event.clientY - rect.top) / rect.height) * 2 + 1,
+        );
+        raycaster.setFromCamera(pointer, camera);
+        const targets = [baseMesh, addedMesh].filter(Boolean);
+        const hits = raycaster.intersectObjects(targets, false);
+        if (hits.length === 0) {
+            return;
+        }
+        const point = hits[0].point;
+        const offset = camera.position.clone().sub(controls.target);
+        controls.target.copy(point);
+        camera.position.copy(point).add(offset.multiplyScalar(0.5));
+        camera.lookAt(point);
+        controls.update();
+    });
 
     scene.add(new THREE.HemisphereLight(0xf7f8fb, 0x2c3644, 0.9));
     const key = new THREE.DirectionalLight(0xffffff, 1.2);
@@ -85,12 +116,19 @@ export function createViewport(canvas) {
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
     });
-    const lineMaterial = new THREE.LineBasicMaterial({ color: BOUNDARY_COLOR });
+    // Depth-tested so boundary edges on the far side of the scan are
+    // hidden by the mesh instead of showing through it.
+    const lineMaterial = new THREE.LineBasicMaterial({
+        color: BOUNDARY_COLOR,
+        depthTest: true,
+        depthWrite: false,
+    });
 
     let payload = null;
     let baseMesh = null;
     let addedMesh = null;
     let boundaryLines = null;
+    let boundaryPoints = null;
     let box = new THREE.Box3();
     const display = {
         wireframe: false,
@@ -111,9 +149,11 @@ export function createViewport(canvas) {
         disposeObject(baseMesh);
         disposeObject(addedMesh);
         disposeObject(boundaryLines);
+        disposeObject(boundaryPoints);
         baseMesh = null;
         addedMesh = null;
         boundaryLines = null;
+        boundaryPoints = null;
         box.makeEmpty();
         if (!payload || payload.positions.length === 0 || payload.indices.length === 0) {
             return;
@@ -141,6 +181,20 @@ export function createViewport(canvas) {
             boundaryLines.renderOrder = 2;
             boundaryLines.visible = display.showBoundary;
             scene.add(boundaryLines);
+            // Line width is always 1px, so mark boundary vertices with
+            // points as well; a small hole stays visible from far away.
+            const pointsGeometry = new THREE.BufferGeometry();
+            pointsGeometry.setAttribute("position", new THREE.BufferAttribute(payload.boundary, 3));
+            boundaryPoints = new THREE.Points(pointsGeometry, new THREE.PointsMaterial({
+                color: BOUNDARY_COLOR,
+                size: 4,
+                sizeAttenuation: false,
+                depthTest: true,
+                depthWrite: false,
+            }));
+            boundaryPoints.renderOrder = 3;
+            boundaryPoints.visible = display.showBoundary;
+            scene.add(boundaryPoints);
         }
     }
 
@@ -152,6 +206,9 @@ export function createViewport(canvas) {
         addedMaterial.needsUpdate = true;
         if (boundaryLines) {
             boundaryLines.visible = display.showBoundary;
+        }
+        if (boundaryPoints) {
+            boundaryPoints.visible = display.showBoundary;
         }
     }
 
@@ -176,6 +233,14 @@ export function createViewport(canvas) {
         },
         bounds() {
             return payload && payload.indices.length > 0 ? box : null;
+        },
+        boundaryBounds() {
+            if (!payload || !payload.boundary || payload.boundary.length === 0) {
+                return null;
+            }
+            const boundaryBox = new THREE.Box3();
+            boundaryBox.setFromBufferAttribute(new THREE.BufferAttribute(payload.boundary, 3));
+            return boundaryBox.isEmpty() ? null : boundaryBox;
         },
         place(position, target) {
             camera.position.copy(position);

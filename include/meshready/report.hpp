@@ -7,8 +7,10 @@
 
 namespace meshready {
 
-// JSON stats report. Hole filling is recorded when fill_holes_applied is set.
-// The other repair passes are still stubs.
+// JSON stats report. Each repair pass is recorded when its *_applied flag
+// is set; otherwise the report says "off" for that pass. The WASM entry
+// point never runs component removal or non-manifold repair, so it leaves
+// those flags unset.
 struct StatsReport {
     std::string input_path;
     std::string output_path;
@@ -18,6 +20,10 @@ struct StatsReport {
     int degenerate_faces_skipped = 0;
     bool fill_holes_applied = false;
     RepairReport fill_holes;
+    bool remove_small_components_applied = false;
+    RepairReport remove_small_components;
+    bool fix_non_manifold_applied = false;
+    RepairReport fix_non_manifold;
 };
 
 // Hand-written JSON text. write_stats_report stores these exact bytes.
