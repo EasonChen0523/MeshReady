@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { boundaryEdges, parseMesh } from "./parse.js";
+import { MAX_MESH_BYTES } from "./parse.js";
 import { createViewport } from "./view.js";
 
 const beforeCanvas = document.querySelector("#before-canvas");
@@ -99,18 +99,86 @@ function showMesh(slot, mesh, filename) {
     refreshHint();
 }
 
+// Parsing runs in a dedicated worker so a large file cannot freeze the
+// page. The file bytes are structured-cloned into the worker, so the
+// original buffer stays usable as the repair input. Loading another file
+// while one is parsing terminates the old worker and starts a fresh one.
+let parseWorker = null;
+let parseRequestId = 0;
+const parsePending = new Map();
+
+function ensureParseWorker() {
+    if (!parseWorker) {
+        parseWorker = new Worker(new URL("./parse-worker.js", import.meta.url), { type: "module" });
+        parseWorker.onmessage = (event) => {
+            const data = event.data || {};
+            const entry = parsePending.get(data.id);
+            if (!entry) {
+                return;
+            }
+            parsePending.delete(data.id);
+            if (data.ok) {
+                entry.resolve(data.mesh);
+            } else {
+                entry.reject(new Error(data.error || "Could not read that mesh."));
+            }
+        };
+        parseWorker.onerror = () => {
+            const detail = new Error("Parsing stopped. The mesh may be too large for this browser.");
+            if (parseWorker) {
+                parseWorker.terminate();
+                parseWorker = null;
+            }
+            for (const entry of parsePending.values()) {
+                entry.reject(detail);
+            }
+            parsePending.clear();
+        };
+    }
+    return parseWorker;
+}
+
+function terminateParseWorker() {
+    if (parseWorker) {
+        parseWorker.terminate();
+        parseWorker = null;
+    }
+    for (const entry of parsePending.values()) {
+        entry.reject(new Error("Parsing stopped."));
+    }
+    parsePending.clear();
+}
+
+function parseMeshInWorker(buffer, filename) {
+    const id = ++parseRequestId;
+    return new Promise((resolve, reject) => {
+        parsePending.set(id, { resolve, reject });
+        ensureParseWorker().postMessage({ type: "parse", id, bytes: buffer, filename });
+    });
+}
+
 async function loadMeshFile(slot, file) {
     const name = file.name || "mesh";
     if (name.toLowerCase().endsWith(".json")) {
         setStatus("JSON reports go in the report panel.", true);
         return;
     }
+    if (file.size > MAX_MESH_BYTES) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        const proceed = window.confirm(
+            `This file is ${sizeMb} MB, over the 100 MB viewer limit. ` +
+            "It may be slow or use a lot of memory. Load it anyway?",
+        );
+        if (!proceed) {
+            setStatus(`Skipped ${name}: over the 100 MB viewer limit.`, true);
+            return;
+        }
+    }
+    terminateParseWorker();
+    setStatus(`Parsing ${name}…`);
     try {
         const buffer = await file.arrayBuffer();
-        const parsed = parseMesh(buffer, name);
-        const boundary = boundaryEdges(parsed.positions, parsed.indices);
-        parsed.boundary = boundary.positions;
-        parsed.boundaryCount = boundary.count;
+        const parsed = await parseMeshInWorker(buffer, name);
         if (slot === "before") {
             beforeSource = { bytes: buffer, filename: name };
             beforeGeneration += 1;
@@ -211,11 +279,30 @@ function showReport(text, filename, extras = null) {
                 addRow(list, "Skipped loops", summary);
             }
         }
-        if (repairs.remove_small_components !== undefined) {
-            addRow(list, "Remove components", String(repairs.remove_small_components));
+        const removed = repairs.remove_small_components;
+        if (removed !== undefined) {
+            if (removed === "off" || typeof removed !== "object") {
+                addRow(list, "Remove components", String(removed));
+            } else {
+                addRow(list, "Remove components", String(removed.status || "applied"));
+                if (removed.components_removed !== undefined) {
+                    addRow(list, "Components removed", String(removed.components_removed));
+                }
+                if (removed.faces_removed !== undefined) {
+                    addRow(list, "Faces removed", String(removed.faces_removed));
+                }
+            }
         }
-        if (repairs.fix_non_manifold !== undefined) {
-            addRow(list, "Fix non-manifold", String(repairs.fix_non_manifold));
+        const fixed = repairs.fix_non_manifold;
+        if (fixed !== undefined) {
+            if (fixed === "off" || typeof fixed !== "object") {
+                addRow(list, "Fix non-manifold", String(fixed));
+            } else {
+                addRow(list, "Fix non-manifold", String(fixed.status || "applied"));
+                if (fixed.non_manifold_edges_fixed !== undefined) {
+                    addRow(list, "Non-manifold edges fixed", String(fixed.non_manifold_edges_fixed));
+                }
+            }
         }
     }
     if (!list.childElementCount) {
@@ -343,6 +430,27 @@ document.querySelector("#fit").addEventListener("click", () => {
         setStatus("Framed both views.");
     }
 });
+document.querySelector("#focus-holes").addEventListener("click", () => {
+    const box = beforeView.boundaryBounds() || afterView.boundaryBounds();
+    if (!box) {
+        setStatus("No boundary edges to focus. Load a mesh with holes first.", true);
+        return;
+    }
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const radius = Math.max(size.length() * 0.5, 1e-3);
+    const fov = (beforeView.camera.fov * Math.PI) / 180;
+    const distance = (radius / Math.sin(fov / 2)) * 1.4;
+    const direction = beforeView.camera.position.clone()
+        .sub(beforeView.controls.target).normalize();
+    const position = center.clone().add(direction.multiplyScalar(distance));
+    for (const view of [beforeView, afterView]) {
+        view.camera.near = Math.max(distance / 400, 1e-4);
+        view.camera.far = distance * 100;
+        view.place(position, center);
+    }
+    setStatus("Focused on the boundary edges. Double-click a hole to centre it, wheel to zoom closer.");
+});
 document.querySelector("#load-demo").addEventListener("click", () => {
     loadDemo();
 });
@@ -368,14 +476,10 @@ async function loadDemo() {
                 return response.text();
             }),
         ]);
-        const before = parseMesh(beforeBuffer, "before.ply");
-        const after = parseMesh(afterBuffer, "after.ply");
-        const beforeBoundary = boundaryEdges(before.positions, before.indices);
-        const afterBoundary = boundaryEdges(after.positions, after.indices);
-        before.boundary = beforeBoundary.positions;
-        before.boundaryCount = beforeBoundary.count;
-        after.boundary = afterBoundary.positions;
-        after.boundaryCount = afterBoundary.count;
+        const [before, after] = await Promise.all([
+            parseMeshInWorker(beforeBuffer, "before.ply"),
+            parseMeshInWorker(afterBuffer, "after.ply"),
+        ]);
         beforeSource = { bytes: beforeBuffer, filename: "before.ply" };
         beforeGeneration += 1;
         showMesh("before", before, "before.ply");
@@ -449,6 +553,18 @@ function ensureWorker() {
     return worker;
 }
 
+// Cancelling a repair terminates the worker: a synchronous repairMesh()
+// call cannot process a message while it runs, so terminate() is the only
+// reliable stop. The next repair creates a fresh worker, which reloads the
+// WebAssembly module; the Before mesh and the page state are untouched.
+function terminateRepairWorker() {
+    if (worker) {
+        worker.terminate();
+        worker = null;
+    }
+    rejectPending(new Error("Repair cancelled."));
+}
+
 function callWorker(message, transfer) {
     const id = ++requestId;
     const payload = { ...message, id };
@@ -464,31 +580,49 @@ function readMaxEdges() {
         throw new Error("Max hole edges must be a whole number, 0 or greater.");
     }
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed) || parsed > 2147483647) {
-        throw new Error("Max hole edges is too large.");
+    if (!Number.isSafeInteger(parsed) || parsed > 512) {
+        throw new Error("Max hole edges must be at most 512.");
     }
     return parsed;
 }
 
-function downloadBlob(bytes, filename, type) {
-    const blob = new Blob([bytes], { type });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+let downloadUrls = [];
+
+function prepareDownloadLinks() {
+    // Real anchors the user clicks directly: a programmatic click and the
+    // File System Access picker are both silently blocked inside the Muse
+    // share frame, which looked like the buttons did nothing. A visible
+    // link can also be right-clicked and saved explicitly.
+    for (const url of downloadUrls) {
+        URL.revokeObjectURL(url);
+    }
+    downloadUrls = [];
+    if (!repairDownload) {
+        return;
+    }
+    const plyUrl = URL.createObjectURL(new Blob([repairDownload.ply], { type: "application/octet-stream" }));
+    const reportUrl = URL.createObjectURL(new Blob([repairDownload.report], { type: "application/json" }));
+    downloadUrls = [plyUrl, reportUrl];
+    const plyLink = document.querySelector("#download-ply");
+    plyLink.href = plyUrl;
+    plyLink.download = repairDownload.outputName;
+    const reportLink = document.querySelector("#download-report");
+    reportLink.href = reportUrl;
+    reportLink.download = "report.json";
 }
 
 async function runRepair() {
     const button = document.querySelector("#repair");
+    const cancelButton = document.querySelector("#cancel-repair");
     if (button.disabled) {
         return;
     }
     if (!beforeSource) {
         setStatus("Load a mesh in Before before repairing.", true);
+        return;
+    }
+    if (beforeSource.bytes.byteLength > MAX_MESH_BYTES) {
+        setStatus("That mesh is over the 100 MB in-browser repair limit. Use the meshready command-line tool instead.", true);
         return;
     }
     let maxBoundaryEdges;
@@ -502,15 +636,18 @@ async function runRepair() {
     const filename = beforeSource.filename;
     button.disabled = true;
     button.textContent = "Repairing…";
+    cancelButton.hidden = false;
     setStatus("Repairing the Before mesh in this browser…");
     const started = performance.now();
     try {
         const copy = beforeSource.bytes.slice(0);
+        const removeFloating = document.querySelector("#remove-floating").checked;
         const result = await callWorker({
             type: "repair",
             bytes: copy,
             filename,
             maxBoundaryEdges,
+            removeFloating,
         }, [copy]);
         if (generation !== beforeGeneration) {
             setStatus("Repair finished after Before changed, so that result was not shown.");
@@ -530,6 +667,7 @@ async function runRepair() {
             outputName: result.outputName || "repaired.ply",
         };
         document.querySelector("#download-bar").hidden = false;
+        prepareDownloadLinks();
         const reported = showReport(result.reportJson, "report.json", { elapsedMs });
         if (result.mesh) {
             showMesh("after", result.mesh, repairDownload.outputName);
@@ -546,6 +684,7 @@ async function runRepair() {
     } finally {
         button.disabled = false;
         button.textContent = "Repair";
+        cancelButton.hidden = true;
     }
 }
 
@@ -566,17 +705,19 @@ async function probeRepair() {
 document.querySelector("#repair").addEventListener("click", () => {
     runRepair();
 });
-document.querySelector("#download-ply").addEventListener("click", () => {
-    if (!repairDownload) {
-        return;
-    }
-    downloadBlob(repairDownload.ply, repairDownload.outputName, "application/octet-stream");
+document.querySelector("#cancel-repair").addEventListener("click", () => {
+    terminateRepairWorker();
 });
-document.querySelector("#download-report").addEventListener("click", () => {
+document.querySelector("#copy-report").addEventListener("click", async () => {
     if (!repairDownload) {
         return;
     }
-    downloadBlob(new TextEncoder().encode(repairDownload.report), "report.json", "application/json");
+    try {
+        await navigator.clipboard.writeText(repairDownload.report);
+        setStatus("Report copied to the clipboard.");
+    } catch (error) {
+        setStatus("Copy was blocked in this frame. The report is shown in the Report panel.", true);
+    }
 });
 
 window.__meshreadyBooted = true;

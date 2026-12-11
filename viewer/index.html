@@ -3,18 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!--
+    Only this page's own files may load as scripts, styles, workers, or
+    fetches. three.js is vendored under viewer/vendor/, so no script comes
+    from a third-party origin. 'unsafe-inline' is needed only for the small
+    boot check script below; no other inline script runs on this page.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'">
   <title>MeshReady viewer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23141a22'/%3E%3Cpath d='M2 12 L8 3 L14 12 Z' fill='none' stroke='%23e3a008' stroke-width='1.4'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
   <!--
-    three.js 0.187.0 (MIT) is loaded from a pinned CDN for rendering and
-    orbit controls only. https://github.com/mrdoob/three.js/blob/r187/LICENSE
+    three.js 0.187.0 (MIT) is vendored in viewer/vendor/ for rendering and
+    orbit controls only, so the page loads no JavaScript from a third party.
+    The vendored files are the unmodified r187 builds; to update, download
+    the same two files from the three.js r187 release and replace them,
+    then re-check their sizes and hashes against the release.
+    https://github.com/mrdoob/three.js/blob/r187/LICENSE
   -->
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/"
     }
   }
   </script>
@@ -22,12 +33,14 @@
 <body>
   <header>
     <div>
-      <h1>MeshReady viewer</h1>
+      <h1>MeshReady viewer <span class="version">v0.1.0</span></h1>
       <p class="privacy">Your mesh and report files are read locally in this browser and are not uploaded. Repair runs here too when the WebAssembly build is present.</p>
+      <p class="meta">MeshReady v0.1.0 · WebAssembly repair · three.js r187</p>
     </div>
     <div class="actions">
       <button id="load-demo" type="button">Load demo</button>
       <button id="fit" type="button">Fit to view</button>
+      <button id="focus-holes" type="button">Focus holes</button>
     </div>
   </header>
   <div class="toolbar">
@@ -37,12 +50,17 @@
     <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> <span class="swatch added"></span> Added faces</label>
     <span id="added-hint" class="hint"></span>
     <span class="toolbar-gap"></span>
+    <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
+      <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
+    </label>
     <label title="Fill boundary loops of at most this many edges on the Before mesh. 32 is a starting value for small holes. A larger value is slower when a long loop is filled.">
       Max hole edges
       <input id="max-edges" type="number" min="0" step="1" value="32" inputmode="numeric">
     </label>
     <button id="repair" type="button">Repair</button>
+    <button id="cancel-repair" type="button" hidden>Cancel repair</button>
   </div>
+  <p class="meta">Mouse: drag to rotate · right-drag to pan · wheel zooms to the cursor · double-click a point to focus it. Before and After cameras stay linked.</p>
   <p id="repair-note" class="meta"></p>
   <p id="status" role="status"></p>
   <main>
@@ -74,8 +92,10 @@
         </label>
       </div>
       <div class="download-bar" id="download-bar" hidden>
-        <button id="download-ply" type="button">Download repaired PLY</button>
-        <button id="download-report" type="button">Download report.json</button>
+        <a id="download-ply" href="#" download>Download repaired PLY</a>
+        <a id="download-report" href="#" download="report.json">Download report.json</a>
+        <button id="copy-report" type="button">Copy report</button>
+        <p class="meta">If a download does nothing inside an embedded frame, right-click the link and choose “Save link as…”, or use Copy report for the JSON.</p>
       </div>
       <div id="report-body">
         <p class="meta">Optional. Drop the JSON file from meshready --report.</p>
@@ -90,7 +110,7 @@
       }
       const status = document.getElementById("status");
       if (status) {
-        status.textContent = "The viewer did not start. Open this folder through a local web server. Rendering loads three.js 0.187.0 from a pinned CDN.";
+        status.textContent = "The viewer did not start. Open this folder through a local web server. Rendering loads three.js 0.187.0 from the vendored files in viewer/vendor/.";
         status.classList.add("error");
       }
     }, 8000);

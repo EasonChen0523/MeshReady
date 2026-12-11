@@ -45,6 +45,13 @@ h1 {
     letter-spacing: 0.01em;
 }
 
+.version {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    vertical-align: middle;
+}
+
 h2 {
     margin: 0;
     font-size: 14px;
@@ -130,6 +137,20 @@ input[type="number"]:focus-visible {
 }
 
 .download-bar[hidden] { display: none; }
+
+.download-bar a {
+    display: block;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel-2);
+    color: var(--text);
+    text-align: center;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+.download-bar a:hover { border-color: var(--accent); }
 
 .toolbar {
     padding: 10px 20px;

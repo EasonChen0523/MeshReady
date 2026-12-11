@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -169,9 +172,25 @@ std::vector<std::array<int, 3>> fan_triangles(const PreparedLoop& loop) {
         const int v1 = loop.ids[static_cast<std::size_t>(index)];
         const int v2 = loop.ids[static_cast<std::size_t>(index + 1)];
         if (v0 == v1 || v1 == v2 || v2 == v0) {
-            continue;
+            return {};
+        }
+        // The dynamic program rejects empty and backwards triangles; the fan
+        // must apply the same checks, or a collinear loop would write a
+        // zero-area face into the output and count it as filled.
+        const DVec3& a = loop.points[0];
+        const DVec3& b = loop.points[static_cast<std::size_t>(index)];
+        const DVec3& c = loop.points[static_cast<std::size_t>(index + 1)];
+        const DVec3 normal = cross(sub(b, a), sub(c, a));
+        if (!(0.5 * length(normal) > 1e-14)) {
+            return {};
+        }
+        if (loop.have_reference && dot(normal, loop.reference) < 0.0) {
+            return {};
         }
         triangles.push_back({v0, v1, v2});
+    }
+    if (static_cast<int>(triangles.size()) != count - 2) {
+        return {};
     }
     return triangles;
 }
@@ -179,6 +198,12 @@ std::vector<std::array<int, 3>> fan_triangles(const PreparedLoop& loop) {
 std::vector<std::array<int, 3>> triangulate_loop(const PreparedLoop& loop) {
     const int count = static_cast<int>(loop.ids.size());
     if (count < 3) {
+        return {};
+    }
+    // Defence in depth for direct library callers: the caller-facing cap is
+    // enforced at the CLI, viewer, and WebAssembly entry points, but the
+    // dynamic program itself must never run in O(n^3) time on an unbounded n.
+    if (count > kMaxBoundaryEdges) {
         return {};
     }
     const double infinity = std::numeric_limits<double>::infinity();
@@ -268,6 +293,233 @@ void skip_loop(RepairReport& report, int edge_count, const char* reason) {
     report.skipped.push_back(std::move(skipped));
 }
 
+// Connected components as lists of face indices, in order of each
+// component's lowest face index. Faces are joined when they share an
+// (undirected) edge, including non-manifold edges; faces that meet only at
+// a vertex are separate components. This mirrors HalfedgeMesh::component_count
+// but returns the faces instead of only the count, so removal does not have
+// to compute the grouping twice.
+std::vector<std::vector<int>> component_faces(const HalfedgeMesh& mesh) {
+    const TriangleSoup soup = mesh.to_soup();
+    const int face_count = static_cast<int>(soup.faces.size());
+    std::vector<std::vector<int>> components;
+    if (face_count == 0) {
+        return components;
+    }
+    std::vector<int> parent(static_cast<std::size_t>(face_count));
+    for (int face = 0; face < face_count; ++face) {
+        parent[static_cast<std::size_t>(face)] = face;
+    }
+    auto find_root = [&parent](int face) {
+        int root = face;
+        while (parent[static_cast<std::size_t>(root)] != root) {
+            parent[static_cast<std::size_t>(root)] =
+                parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(root)])];
+            root = parent[static_cast<std::size_t>(root)];
+        }
+        return root;
+    };
+    std::unordered_map<std::uint64_t, int> edge_first_face;
+    for (int face = 0; face < face_count; ++face) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (int corner = 0; corner < 3; ++corner) {
+            const int first = corners[static_cast<std::size_t>(corner)];
+            const int second = corners[static_cast<std::size_t>((corner + 1) % 3)];
+            const int low = std::min(first, second);
+            const int high = std::max(first, second);
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                static_cast<std::uint32_t>(high);
+            const auto found = edge_first_face.find(key);
+            if (found == edge_first_face.end()) {
+                edge_first_face.emplace(key, face);
+                continue;
+            }
+            const int root = find_root(found->second);
+            const int other = find_root(face);
+            if (other != root) {
+                parent[static_cast<std::size_t>(other)] = root;
+            }
+        }
+    }
+    std::unordered_map<int, std::size_t> root_to_component;
+    for (int face = 0; face < face_count; ++face) {
+        const int root = find_root(face);
+        const auto found = root_to_component.find(root);
+        if (found == root_to_component.end()) {
+            const std::size_t index = components.size();
+            root_to_component.emplace(root, index);
+            components.push_back({face});
+        } else {
+            components[found->second].push_back(face);
+        }
+    }
+    return components;
+}
+
+// A fan diagonal of a genuine hole is a new edge: it joins two boundary
+// vertices across empty space, so it cannot already exist in the mesh. When
+// a lone loop's fan diagonal is already a mesh edge, the loop encloses
+// triangles that are already there, so it is the outer boundary of an open
+// surface rather than a hole. Only the diagonals are checked: the loop's own
+// boundary edges exist by definition.
+bool loop_reuses_existing_edge(const PreparedLoop& loop,
+                               const std::unordered_set<std::uint64_t>& mesh_edges) {
+    const int count = static_cast<int>(loop.ids.size());
+    for (int index = 2; index + 1 < count; ++index) {
+        const int first = loop.ids[0];
+        const int second = loop.ids[static_cast<std::size_t>(index)];
+        const int low = std::min(first, second);
+        const int high = std::max(first, second);
+        const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                                  static_cast<std::uint32_t>(high);
+        if (mesh_edges.find(key) != mesh_edges.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct UndirectedEdgeUse {
+    int low = -1;
+    int high = -1;
+    int faces[2] = {-1, -1};
+    int directions[2] = {0, 0};
+    int count = 0;
+    // Manifold means exactly two incident faces using the edge in opposite
+    // directions. Same-direction pairs and three-or-more faces are not.
+    bool manifold() const { return count == 2 && directions[0] != directions[1]; }
+};
+
+// One vertex-splitting pass. At each vertex, incident faces are partitioned
+// into umbrellas linked only by manifold edges incident to that vertex; a
+// non-manifold edge never links faces, so its faces (and the faces around a
+// pinched vertex) end up in different umbrellas, each getting its own copy
+// of the vertex. Returns false when every vertex already has a single
+// umbrella, so there is nothing to split. Distinct faces that share a
+// non-manifold edge cannot share any other edge incident to the same
+// endpoint (sharing two vertices would make them the same triangle), so a
+// split at either endpoint separates them; a bridging face can link them
+// at one endpoint, which is why the caller repeats the pass while it makes
+// progress.
+bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
+    const TriangleSoup soup = mesh.to_soup();
+    const int face_count = static_cast<int>(soup.faces.size());
+    if (face_count == 0) {
+        return false;
+    }
+    const int vertex_count = static_cast<int>(soup.vertices.size());
+
+    std::unordered_map<std::uint64_t, UndirectedEdgeUse> edges;
+    for (int face = 0; face < face_count; ++face) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (int corner = 0; corner < 3; ++corner) {
+            const int first = corners[static_cast<std::size_t>(corner)];
+            const int second = corners[static_cast<std::size_t>((corner + 1) % 3)];
+            const int low = std::min(first, second);
+            const int high = std::max(first, second);
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                static_cast<std::uint32_t>(high);
+            UndirectedEdgeUse& use = edges[key];
+            use.low = low;
+            use.high = high;
+            if (use.count < 2) {
+                use.faces[use.count] = face;
+                use.directions[use.count] = first == low ? 1 : -1;
+            }
+            ++use.count;
+        }
+    }
+
+    std::vector<std::vector<int>> incident(static_cast<std::size_t>(vertex_count));
+    for (int face = 0; face < face_count; ++face) {
+        for (const int vertex : soup.faces[static_cast<std::size_t>(face)]) {
+            incident[static_cast<std::size_t>(vertex)].push_back(face);
+        }
+    }
+
+    // face_vertex_new[face][corner] is the new vertex index for that corner.
+    std::vector<std::array<int, 3>> face_vertex_new(static_cast<std::size_t>(face_count));
+    TriangleSoup rebuilt;
+    bool split_anything = false;
+    for (int vertex = 0; vertex < vertex_count; ++vertex) {
+        const std::vector<int>& faces_here = incident[static_cast<std::size_t>(vertex)];
+        if (faces_here.empty()) {
+            // Unreferenced vertex: keep one copy so the vertex count only
+            // grows by splits, never shrinks.
+            rebuilt.vertices.push_back(soup.vertices[static_cast<std::size_t>(vertex)]);
+            continue;
+        }
+        std::unordered_map<int, int> local_index;
+        for (std::size_t index = 0; index < faces_here.size(); ++index) {
+            local_index.emplace(faces_here[index], static_cast<int>(index));
+        }
+        std::vector<int> parent(faces_here.size());
+        for (std::size_t index = 0; index < parent.size(); ++index) {
+            parent[index] = static_cast<int>(index);
+        }
+        auto find_root = [&parent](int node) {
+            int root = node;
+            while (parent[static_cast<std::size_t>(root)] != root) {
+                parent[static_cast<std::size_t>(root)] =
+                    parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(root)])];
+                root = parent[static_cast<std::size_t>(root)];
+            }
+            return root;
+        };
+        for (const auto& entry : edges) {
+            const UndirectedEdgeUse& use = entry.second;
+            if (!use.manifold()) {
+                continue;
+            }
+            if (use.low != vertex && use.high != vertex) {
+                continue;
+            }
+            const int left = local_index.at(use.faces[0]);
+            const int right = local_index.at(use.faces[1]);
+            const int left_root = find_root(left);
+            const int right_root = find_root(right);
+            if (left_root != right_root) {
+                parent[static_cast<std::size_t>(left_root)] = right_root;
+            }
+        }
+        // One copy per umbrella, in order of first appearance (faces are in
+        // face order, so this is deterministic).
+        std::unordered_map<int, int> root_to_new;
+        for (const int face : faces_here) {
+            const int root = find_root(local_index.at(face));
+            const auto found = root_to_new.find(root);
+            if (found != root_to_new.end()) {
+                continue;
+            }
+            root_to_new.emplace(root, static_cast<int>(rebuilt.vertices.size()));
+            rebuilt.vertices.push_back(soup.vertices[static_cast<std::size_t>(vertex)]);
+        }
+        if (root_to_new.size() > 1) {
+            split_anything = true;
+        }
+        for (const int face : faces_here) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (int corner = 0; corner < 3; ++corner) {
+                if (corners[static_cast<std::size_t>(corner)] != vertex) {
+                    continue;
+                }
+                const int root = find_root(local_index.at(face));
+                face_vertex_new[static_cast<std::size_t>(face)][static_cast<std::size_t>(corner)] =
+                    root_to_new.at(root);
+            }
+        }
+    }
+    if (!split_anything) {
+        return false;
+    }
+    rebuilt.faces = std::move(face_vertex_new);
+    const int skipped = mesh.skipped_degenerate_face_count();
+    mesh = HalfedgeMesh::from_soup(rebuilt, false, skipped);
+    return true;
+}
+
 }  // namespace
 
 RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
@@ -290,7 +542,23 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
     }
     const bool protect_largest = loops.size() >= 2;
-    const std::vector<Vec3> positions = mesh.to_soup().vertices;
+    const TriangleSoup soup = mesh.to_soup();
+    const std::vector<Vec3> positions = soup.vertices;
+    // Undirected edges of the mesh as it is now, used only by the lone-loop
+    // pre-check below. Built lazily: a mesh with several loops never needs it.
+    std::unordered_set<std::uint64_t> mesh_edges;
+    if (loops.size() == 1) {
+        for (const std::array<int, 3>& face : soup.faces) {
+            for (int corner = 0; corner < 3; ++corner) {
+                const int first = face[static_cast<std::size_t>(corner)];
+                const int second = face[static_cast<std::size_t>((corner + 1) % 3)];
+                const int low = std::min(first, second);
+                const int high = std::max(first, second);
+                mesh_edges.insert((static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                                  static_cast<std::uint32_t>(high));
+            }
+        }
+    }
     bool filled_largest = false;
 
     for (int index = 0; index < report.boundary_loops_found; ++index) {
@@ -312,15 +580,23 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
             skip_loop(report, edges, "exceeds max_boundary_edges");
             continue;
         }
+        if (edges > kMaxBoundaryEdges) {
+            skip_loop(report, edges, "boundary too long to triangulate");
+            continue;
+        }
         if (edges < 3) {
             skip_loop(report, edges, "degenerate boundary");
             continue;
         }
 
         const PreparedLoop prepared = prepare_loop(loop, positions);
+        if (loops.size() == 1 && loop_reuses_existing_edge(prepared, mesh_edges)) {
+            skip_loop(report, edges, "boundary is the outer boundary of an open surface");
+            continue;
+        }
         const std::vector<std::array<int, 3>> triangles = triangulate_loop(prepared);
         if (triangles.empty()) {
-            skip_loop(report, edges, "degenerate boundary");
+            skip_loop(report, edges, "cannot triangulate boundary");
             continue;
         }
 
@@ -335,7 +611,14 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
         if (!added) {
             mesh = HalfedgeMesh::from_soup(checkpoint, false, skipped_before);
-            skip_loop(report, edges, "degenerate boundary");
+            // A patch that cannot be inserted reuses edges the mesh already
+            // has, which for a lone loop means the loop encloses triangles
+            // that are already there. Reporting it as degenerate hid that.
+            if (loops.size() == 1) {
+                skip_loop(report, edges, "boundary is the outer boundary of an open surface");
+            } else {
+                skip_loop(report, edges, "could not insert patch");
+            }
             continue;
         }
         report.holes_filled += 1;
@@ -345,23 +628,119 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
     }
 
+    // One invariant check per repair pass, not per added triangle or per
+    // loop: add_triangle() no longer validates, so this is where a broken
+    // twin pairing or edge index is caught before the caller writes the
+    // mesh. A patch that failed to insert was already rolled back through
+    // from_soup(), which validates on its own.
+    mesh.validate_invariants();
     report.holes_skipped = static_cast<int>(report.skipped.size());
     report.largest_boundary_preserved = !filled_largest;
     return report;
 }
 
-RepairReport remove_small_components([[maybe_unused]] HalfedgeMesh& mesh,
-                                      [[maybe_unused]] int min_faces,
-                                      [[maybe_unused]] bool keep_largest) {
-    // TODO(repair): Delete components below min_faces, or keep only the
-    // largest component when keep_largest is set.
-    return {};
+RepairReport remove_small_components(HalfedgeMesh& mesh, int min_faces, bool keep_largest) {
+    RepairReport report;
+    const int face_count = mesh.face_count();
+    if (face_count == 0) {
+        return report;
+    }
+    const std::vector<std::vector<int>> components = component_faces(mesh);
+    std::vector<bool> remove_component(components.size(), false);
+    if (keep_largest) {
+        // Components are ordered by lowest face index, so the first maximum
+        // wins the tie, as documented.
+        std::size_t largest = 0;
+        for (std::size_t index = 1; index < components.size(); ++index) {
+            if (components[index].size() > components[largest].size()) {
+                largest = index;
+            }
+        }
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            remove_component[index] = index != largest;
+        }
+    } else {
+        // Every component has at least one face, so min_faces <= 1 removes
+        // nothing.
+        if (min_faces <= 1) {
+            return report;
+        }
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            remove_component[index] =
+                static_cast<int>(components[index].size()) < min_faces;
+        }
+    }
+
+    std::vector<bool> keep_face(static_cast<std::size_t>(face_count), false);
+    for (std::size_t index = 0; index < components.size(); ++index) {
+        if (remove_component[index]) {
+            ++report.components_removed;
+            report.faces_removed += static_cast<int>(components[index].size());
+        } else {
+            for (const int face : components[index]) {
+                keep_face[static_cast<std::size_t>(face)] = true;
+            }
+        }
+    }
+    if (report.components_removed == 0) {
+        return report;
+    }
+
+    // Rebuild from a soup of the kept faces only, remapping to the vertices
+    // those faces use. Kept faces keep their relative order and kept
+    // vertices keep their original order, so only indices after a dropped
+    // vertex shift down. from_soup() rebuilds the half-edge structure and
+    // drops the orphaned vertices.
+    const TriangleSoup soup = mesh.to_soup();
+    const int skipped = mesh.skipped_degenerate_face_count();
+    TriangleSoup kept;
+    std::vector<bool> used(soup.vertices.size(), false);
+    for (int face = 0; face < face_count; ++face) {
+        if (!keep_face[static_cast<std::size_t>(face)]) {
+            continue;
+        }
+        for (const int vertex : soup.faces[static_cast<std::size_t>(face)]) {
+            used[static_cast<std::size_t>(vertex)] = true;
+        }
+    }
+    std::vector<int> remap(soup.vertices.size(), -1);
+    for (std::size_t vertex = 0; vertex < soup.vertices.size(); ++vertex) {
+        if (!used[vertex]) {
+            continue;
+        }
+        remap[vertex] = static_cast<int>(kept.vertices.size());
+        kept.vertices.push_back(soup.vertices[vertex]);
+    }
+    for (int face = 0; face < face_count; ++face) {
+        if (!keep_face[static_cast<std::size_t>(face)]) {
+            continue;
+        }
+        std::array<int, 3> remapped{};
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (int corner = 0; corner < 3; ++corner) {
+            remapped[static_cast<std::size_t>(corner)] =
+                remap[static_cast<std::size_t>(corners[static_cast<std::size_t>(corner)])];
+        }
+        kept.faces.push_back(remapped);
+    }
+    mesh = HalfedgeMesh::from_soup(kept, false, skipped);
+    return report;
 }
 
-RepairReport fix_non_manifold([[maybe_unused]] HalfedgeMesh& mesh) {
-    // TODO(repair): Split non-manifold edges so each edge has at most two
-    // incident faces. Report the edges; do not crash.
-    return {};
+RepairReport fix_non_manifold(HalfedgeMesh& mesh) {
+    RepairReport report;
+    const int initial_non_manifold = mesh.non_manifold_edge_count();
+    if (mesh.face_count() == 0) {
+        return report;
+    }
+    for (int pass = 0; pass < 5; ++pass) {
+        if (!split_non_manifold_vertices(mesh)) {
+            break;
+        }
+    }
+    report.non_manifold_edges_fixed =
+        initial_non_manifold - mesh.non_manifold_edge_count();
+    return report;
 }
 
 }  // namespace meshready

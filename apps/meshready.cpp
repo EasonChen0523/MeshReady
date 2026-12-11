@@ -2,6 +2,7 @@
 #include "meshready/repair.hpp"
 #include "meshready/report.hpp"
 
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -14,26 +15,51 @@ void print_usage(std::ostream& out) {
     out << "meshready: triangle mesh repair\n"
            "\n"
            "Usage:\n"
-           "  meshready <input> -o <output> [--fill-holes <max_boundary_edges>]\n"
+           "  meshready <input> -o <output> [--remove-small-components <min_faces>]\n"
+           "            [--keep-largest] [--fix-non-manifold]\n"
+           "            [--fill-holes <max_boundary_edges>]\n"
            "            [--mark-added] [--report <report.json>] [--ascii]\n"
            "  meshready -h\n"
            "\n"
-           "Reads an STL or PLY triangle mesh, optionally fills small holes, prints\n"
-           "topology stats for the mesh that is written, and writes that mesh.\n"
-           "Removing small components and fixing non-manifold edges are not\n"
-           "implemented yet and do not change the mesh.\n"
+           "Reads an STL or PLY triangle mesh, repairs it, prints topology stats\n"
+           "for the mesh that is written, and writes that mesh. Repairs run in\n"
+           "this order: remove small components, fix non-manifold edges, then\n"
+           "fill small holes.\n"
            "\n"
            "  -o, --output <path>              Output mesh path (.stl or .ply)\n"
+           "  --remove-small-components <min_faces>\n"
+           "                                   Remove every connected component\n"
+           "                                   with fewer than this many faces.\n"
+           "                                   Off unless this flag is set. 1 or\n"
+           "                                   less removes nothing. A component\n"
+           "                                   is faces joined by shared edges;\n"
+           "                                   faces that meet only at a vertex\n"
+           "                                   are separate components.\n"
+           "  --keep-largest                    With --remove-small-components,\n"
+           "                                   keep only the largest component\n"
+           "                                   (ties go to the lowest face\n"
+           "                                   index) and remove the rest. The\n"
+           "                                   <min_faces> value is ignored.\n"
+           "  --fix-non-manifold               Split vertices along non-manifold\n"
+           "                                   edges (and pinched vertices) so\n"
+           "                                   every edge has at most two\n"
+           "                                   oppositely oriented faces. No\n"
+           "                                   faces are deleted; vertices are\n"
+           "                                   duplicated per umbrella. Off\n"
+           "                                   unless this flag is set.\n"
            "  --fill-holes <max_boundary_edges>\n"
            "                                   Fill boundary loops of at most this\n"
            "                                   many edges. Off unless this flag is\n"
            "                                   set. 32 is a starting value for small\n"
-           "                                   holes. When the mesh has more than one\n"
-           "                                   boundary, the largest loop is kept, so\n"
-           "                                   an open surface is not forced shut.\n"
-           "                                   Loops that touch non-manifold vertices\n"
-           "                                   or edges are skipped. Keep the value\n"
-           "                                   below the outer boundary length.\n"
+           "                                   holes. At most 512; larger values are\n"
+           "                                   rejected, and loops longer than 512\n"
+           "                                   edges are skipped. When the mesh has\n"
+           "                                   more than one boundary, the largest\n"
+           "                                   loop is kept, so an open surface is\n"
+           "                                   not forced shut. Loops that touch\n"
+           "                                   non-manifold vertices or edges are\n"
+           "                                   skipped. Keep the value below the\n"
+           "                                   outer boundary length.\n"
            "  --mark-added                     On PLY output, write a per-face uchar\n"
            "                                   property named added. 0 is a face that\n"
            "                                   was already in the input. 1 is a face\n"
@@ -42,13 +68,25 @@ void print_usage(std::ostream& out) {
            "                                   default PLY output is unchanged.\n"
            "                                   Not valid with STL output, which has\n"
            "                                   no place for a per-face property.\n"
-           "  --report <path>                  Write a JSON file of the topology stats\n"
+           "  --report <path>                  Write a JSON file of the topology stats.\n"
+           "                                   The output and report paths must\n"
+           "                                   differ from the input path and from\n"
+           "                                   each other. Both files are written\n"
+           "                                   atomically: a temporary file in the\n"
+           "                                   same directory is renamed over the\n"
+           "                                   destination, so a failure leaves the\n"
+           "                                   old file untouched.\n"
            "  --ascii                          Write ASCII STL or ASCII PLY\n"
-           "                                   (binary is the default)\n"
+           "                                   (binary is the default; binary\n"
+           "                                   output stores coordinates as\n"
+           "                                   float32, ASCII keeps full double\n"
+           "                                   precision)\n"
            "  -h, --help                       Show this help\n"
            "\n"
            "The output format follows the output extension. STL vertices that share\n"
-           "an exact position are welded. PLY vertex indices are kept as stored.\n";
+           "an exact position are welded. PLY vertex indices are kept as stored.\n"
+           "Binary output stores coordinates as float32. Re-running the tool on\n"
+           "its own output therefore loses precision unless --ascii is used.\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t& index,
@@ -79,6 +117,46 @@ int require_non_negative_int(const std::vector<std::string>& args, std::size_t& 
     return static_cast<int>(value);
 }
 
+// True when two paths name the same file: equivalent() when both exist
+// (covers symlinks and hard links), otherwise a lexical comparison of the
+// weakly-canonical forms (covers "./in.stl" vs "in.stl").
+bool same_path(const std::string& first, const std::string& second) {
+    std::error_code ec;
+    if (std::filesystem::exists(first, ec) && std::filesystem::exists(second, ec) &&
+        std::filesystem::equivalent(first, second, ec) && !ec) {
+        return true;
+    }
+    std::error_code ec_first;
+    const std::filesystem::path canonical_first = std::filesystem::weakly_canonical(first, ec_first);
+    if (ec_first) {
+        return false;
+    }
+    std::error_code ec_second;
+    const std::filesystem::path canonical_second =
+        std::filesystem::weakly_canonical(second, ec_second);
+    if (ec_second) {
+        return false;
+    }
+    return canonical_first == canonical_second;
+}
+
+// A destination must not be an existing directory, and its parent
+// directory must exist. Checked before any file is written, so a bad
+// output or report path fails before the mesh is written.
+void check_writable_destination(const std::string& path, const std::string& what) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        throw std::runtime_error(what + " path is a directory: " + path);
+    }
+    const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) {
+        std::error_code ec_parent;
+        if (!std::filesystem::is_directory(parent, ec_parent)) {
+            throw std::runtime_error(what + " directory does not exist: " + parent.string());
+        }
+    }
+}
+
 int run(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
     std::string input;
@@ -87,11 +165,18 @@ int run(int argc, char** argv) {
     bool ascii = false;
     bool fill_holes = false;
     bool mark_added = false;
+    bool remove_small = false;
+    bool keep_largest = false;
+    bool fix_non_manifold = false;
     int max_boundary_edges = 0;
+    int min_faces = 0;
     bool saw_output = false;
     bool saw_report = false;
     bool saw_fill = false;
     bool saw_mark = false;
+    bool saw_remove = false;
+    bool saw_keep_largest = false;
+    bool saw_fix = false;
 
     for (std::size_t index = 0; index < args.size(); ++index) {
         const std::string& arg = args[index];
@@ -127,11 +212,39 @@ int run(int argc, char** argv) {
             saw_mark = true;
             continue;
         }
+        if (arg == "--remove-small-components") {
+            if (saw_remove) {
+                throw std::runtime_error("remove-small-components given more than once");
+            }
+            min_faces = require_non_negative_int(args, index, arg);
+            remove_small = true;
+            saw_remove = true;
+            continue;
+        }
+        if (arg == "--keep-largest") {
+            if (saw_keep_largest) {
+                throw std::runtime_error("keep-largest given more than once");
+            }
+            keep_largest = true;
+            saw_keep_largest = true;
+            continue;
+        }
+        if (arg == "--fix-non-manifold") {
+            if (saw_fix) {
+                throw std::runtime_error("fix-non-manifold given more than once");
+            }
+            fix_non_manifold = true;
+            saw_fix = true;
+            continue;
+        }
         if (arg == "--fill-holes") {
             if (saw_fill) {
                 throw std::runtime_error("fill-holes given more than once");
             }
             max_boundary_edges = require_non_negative_int(args, index, arg);
+            if (max_boundary_edges > meshready::kMaxBoundaryEdges) {
+                throw std::runtime_error("--fill-holes expects at most 512");
+            }
             fill_holes = true;
             saw_fill = true;
             continue;
@@ -149,18 +262,51 @@ int run(int argc, char** argv) {
         print_usage(std::cerr);
         return 1;
     }
-
+    if (saw_keep_largest && !saw_remove) {
+        throw std::runtime_error("--keep-largest needs --remove-small-components");
+    }
+    // Validate every output before reading or repairing anything: a bad
+    // output or report path must fail before any file is touched, and the
+    // input must never be overwritten by its own output or report.
+    const meshready::MeshFormat output_format = meshready::format_from_path(output, ascii);
+    if (same_path(input, output)) {
+        throw std::runtime_error("output path must differ from the input path: " + output);
+    }
+    check_writable_destination(output, "output");
+    if (saw_report) {
+        if (same_path(input, report_path)) {
+            throw std::runtime_error("report path must differ from the input path: " + report_path);
+        }
+        if (same_path(output, report_path)) {
+            throw std::runtime_error("report path must differ from the output path: " + report_path);
+        }
+        check_writable_destination(report_path, "report");
+    }
     const meshready::LoadedMesh loaded = meshready::load_mesh(input);
     meshready::HalfedgeMesh mesh = loaded.mesh;
-    // Hole filling only appends faces, so indices below this count are the
-    // input faces and anything after them was added by this run.
-    const int faces_before_repair = mesh.face_count();
+    // Repairs run in order: remove small components, fix non-manifold
+    // edges, fill small holes. Removal deletes faces and rebuilds the mesh,
+    // so the face count must be captured after removal and before filling:
+    // hole filling only appends faces, so indices below this count are the
+    // faces that survived removal and anything after them was added by this
+    // run. Capturing the count before removal would mislabel faces after
+    // removal renumbered them.
+    meshready::RepairReport remove_report;
+    if (remove_small) {
+        remove_report = meshready::remove_small_components(mesh, min_faces, keep_largest);
+    }
+    meshready::RepairReport fix_report;
+    if (fix_non_manifold) {
+        fix_report = meshready::fix_non_manifold(mesh);
+    }
+    // The face count is captured after removal and fixing and before
+    // filling: fixing duplicates vertices but never deletes or adds faces,
+    // so this is still the count of faces that survived the earlier passes.
+    const int faces_before_fill = mesh.face_count();
     meshready::RepairReport fill_report;
     if (fill_holes) {
         fill_report = meshready::fill_small_holes(mesh, max_boundary_edges);
     }
-    (void)meshready::remove_small_components(mesh, 0, false);
-    (void)meshready::fix_non_manifold(mesh);
 
     const meshready::MeshStats stats = mesh.stats();
     std::cout << "input_format: " << meshready::to_string(loaded.format) << "\n";
@@ -171,6 +317,19 @@ int run(int argc, char** argv) {
     std::cout << "components: " << stats.components << "\n";
     std::cout << "non_manifold_edges: " << stats.non_manifold_edges << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
+    if (!remove_small) {
+        std::cout << "remove_small_components: off\n";
+    } else {
+        std::cout << "remove_small_components: applied\n";
+        std::cout << "components_removed: " << remove_report.components_removed << "\n";
+        std::cout << "faces_removed: " << remove_report.faces_removed << "\n";
+    }
+    if (!fix_non_manifold) {
+        std::cout << "fix_non_manifold: off\n";
+    } else {
+        std::cout << "fix_non_manifold: applied\n";
+        std::cout << "non_manifold_edges_fixed: " << fix_report.non_manifold_edges_fixed << "\n";
+    }
     if (!fill_holes) {
         std::cout << "fill_holes: off\n";
     } else {
@@ -188,15 +347,16 @@ int run(int argc, char** argv) {
         }
     }
 
-    const meshready::MeshFormat output_format = meshready::format_from_path(output, ascii);
     meshready::TriangleSoup soup = mesh.to_soup();
     if (mark_added) {
         if (meshready::is_stl(output_format)) {
             throw std::runtime_error("--mark-added applies only to PLY output");
         }
-        const std::size_t original = static_cast<std::size_t>(faces_before_repair);
+        // Faces before filling are the input faces that survived removal;
+        // anything after them was appended by hole filling.
+        const std::size_t original = static_cast<std::size_t>(faces_before_fill);
         if (soup.faces.size() < original) {
-            throw std::runtime_error("repair removed faces; --mark-added cannot label them");
+            throw std::runtime_error("repair removed faces after filling; --mark-added cannot label them");
         }
         soup.face_added.assign(soup.faces.size(), 0);
         for (std::size_t index = original; index < soup.faces.size(); ++index) {
@@ -226,6 +386,10 @@ int run(int argc, char** argv) {
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
         report.fill_holes_applied = fill_holes;
         report.fill_holes = fill_report;
+        report.remove_small_components_applied = remove_small;
+        report.remove_small_components = remove_report;
+        report.fix_non_manifold_applied = fix_non_manifold;
+        report.fix_non_manifold = fix_report;
         meshready::write_stats_report(report_path, report);
         std::cout << "report: " << report_path << "\n";
     }

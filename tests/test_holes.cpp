@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -359,22 +360,63 @@ void test_perimeter_tie_break() {
     EXPECT_EQ(small_faces, 2);
 }
 
-void test_collinear_hole_uses_fan_fallback() {
+void test_collinear_hole_is_skipped() {
     // Three distinct collinear vertices have no area, so the dynamic program
-    // rejects every triangle and the fan inserts the opposite face.
+    // rejects every triangle and the fan must not insert a zero-area face.
     TriangleSoup soup;
     soup.vertices = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
     soup.faces = {{0, 1, 2}};
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     const RepairReport report = meshready::fill_small_holes(mesh, 8);
-    EXPECT_EQ(report.holes_filled, 1);
-    EXPECT_EQ(report.faces_added, 1);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
     EXPECT_EQ(report.vertices_added, 0);
-    EXPECT_EQ(mesh.boundary_loop_count(), 0);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 3, "cannot triangulate boundary"));
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
     EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
-    EXPECT_EQ(mesh.face_count(), 2);
+    EXPECT_EQ(mesh.face_count(), 1);
     expect_consistent_orientation(mesh.to_soup());
     expect_idempotent(mesh, 8);
+}
+
+void test_single_outer_boundary_is_not_filled() {
+    // A triangulated grid patch has exactly one boundary loop, and it is the
+    // outer boundary, not a hole. Filling it must change nothing and must
+    // say so, instead of reporting a degenerate boundary.
+    const TriangleSoup soup = make_grid(5, 5, {});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {20});
+    const int faces_before = mesh.face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.boundary_loops_found, 1);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 20, "boundary is the outer boundary of an open surface"));
+    EXPECT_EQ(mesh.face_count(), faces_before);
+    EXPECT(mesh.to_soup().faces == soup.faces);
+    expect_loops(mesh, {20});
+    expect_idempotent(mesh, 32);
+}
+
+void test_loop_too_long_to_triangulate_is_skipped() {
+    // A 600-edge outer loop is longer than the 512-edge triangulation cap,
+    // so it is skipped before the cubic dynamic program runs, even though
+    // the requested threshold is larger.
+    const TriangleSoup soup = make_grid(150, 150, {});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {600});
+    const int faces_before = mesh.face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, 1000);
+    EXPECT_EQ(report.boundary_loops_found, 1);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 600, "boundary too long to triangulate"));
+    EXPECT_EQ(mesh.face_count(), faces_before);
+    EXPECT(mesh.to_soup().faces == soup.faces);
+    expect_loops(mesh, {600});
 }
 
 void test_closed_mesh_and_degenerate_count() {
@@ -489,8 +531,80 @@ void test_report_json() {
     EXPECT(text.find("\"largest_boundary_preserved\": false") != std::string::npos);
     EXPECT(text.find("\"skipped\": []") != std::string::npos);
     EXPECT(text.find("\"boundary_loops\": 0") != std::string::npos);
-    EXPECT(text.find("\"remove_small_components\": \"stub\"") != std::string::npos);
-    EXPECT(text.find("\"fix_non_manifold\": \"stub\"") != std::string::npos);
+    EXPECT(text.find("\"remove_small_components\": \"off\"") != std::string::npos);
+    EXPECT(text.find("\"fix_non_manifold\": \"off\"") != std::string::npos);
+}
+
+void test_large_mesh_hole_filling() {
+    // Performance regression test (P1-3): a 320x320 grid is 204,800 faces
+    // with 36 interior quad holes. Filling them calls add_triangle() 72
+    // times on a mesh with ~300k edges, so a per-triangle linear edge scan
+    // plus a full validate() per triangle dominates the run. The time is
+    // reported, not asserted with a hard limit, so the test does not flake
+    // on slow machines; correctness is asserted instead, including the
+    // Euler characteristic of a disk (V - E + F == 1), which only holds
+    // when every added triangle pairs its twins correctly.
+    std::vector<CellSkip> skips;
+    for (int j = 10; j < 320; j += 60) {
+        for (int i = 10; i < 320; i += 60) {
+            skips.push_back({i, j, 2});
+        }
+    }
+    EXPECT_EQ(skips.size(), std::size_t{36});
+    const TriangleSoup soup = make_grid(320, 320, skips);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    EXPECT_EQ(mesh.face_count(), 204800 - 72);
+    EXPECT_EQ(mesh.boundary_loop_count(), 37);
+
+    const auto start = std::chrono::steady_clock::now();
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    std::cout << "large mesh fill: " << elapsed.count() << " ms for " << report.holes_filled
+              << " holes\n";
+    EXPECT_EQ(report.holes_filled, 36);
+    EXPECT_EQ(report.faces_added, 72);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT_EQ(mesh.face_count(), 204800);
+    EXPECT_EQ(mesh.vertex_count(), 321 * 321);
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    expect_loops(mesh, {1280});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+    EXPECT_EQ(mesh.vertex_count() - mesh.edge_count() + mesh.face_count(), 1);
+    expect_consistent_orientation(mesh.to_soup());
+}
+
+void test_report_json_with_removal() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_two_triangles(), false);
+    meshready::StatsReport stats;
+    stats.input_path = "in.ply";
+    stats.output_path = "out.ply";
+    stats.input_format = "ply_ascii";
+    stats.output_format = "ply_binary_little_endian";
+    stats.remove_small_components_applied = true;
+    stats.remove_small_components = meshready::remove_small_components(mesh, 2, false);
+    EXPECT_EQ(stats.remove_small_components.components_removed, 2);
+    EXPECT_EQ(stats.remove_small_components.faces_removed, 2);
+    EXPECT_EQ(mesh.face_count(), 0);
+    stats.stats = mesh.stats();
+    stats.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "meshready-removal-report.json";
+    meshready::write_stats_report(path.string(), stats);
+    std::ifstream input(path);
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    const std::string text = buffer.str();
+    EXPECT(text.find("\"fill_small_holes\": \"off\"") != std::string::npos);
+    EXPECT(text.find("\"remove_small_components\": {") != std::string::npos);
+    EXPECT(text.find("\"status\": \"applied\"") != std::string::npos);
+    EXPECT(text.find("\"components_removed\": 2") != std::string::npos);
+    EXPECT(text.find("\"faces_removed\": 2") != std::string::npos);
+    EXPECT(text.find("\"fix_non_manifold\": \"off\"") != std::string::npos);
+    EXPECT(text.find("\"faces\": 0") != std::string::npos);
+    EXPECT(text.find("stub") == std::string::npos);
 }
 
 }  // namespace
@@ -503,10 +617,14 @@ int main() {
     test_orientation_of_a_single_triangle_cap();
     test_nonmanifold_loops_are_skipped();
     test_perimeter_tie_break();
-    test_collinear_hole_uses_fan_fallback();
+    test_collinear_hole_is_skipped();
+    test_single_outer_boundary_is_not_filled();
+    test_loop_too_long_to_triangulate_is_skipped();
     test_closed_mesh_and_degenerate_count();
     test_filled_faces_round_trip_as_added();
+    test_large_mesh_hole_filling();
     test_report_json();
+    test_report_json_with_removal();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

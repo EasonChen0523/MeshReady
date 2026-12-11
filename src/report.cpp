@@ -99,8 +99,25 @@ std::string stats_report_json(const StatsReport& report) {
         }
         out << "    },\n";
     }
-    out << "    \"remove_small_components\": \"stub\",\n";
-    out << "    \"fix_non_manifold\": \"stub\"\n";
+    if (!report.remove_small_components_applied) {
+        out << "    \"remove_small_components\": \"off\",\n";
+    } else {
+        const RepairReport& removed = report.remove_small_components;
+        out << "    \"remove_small_components\": {\n";
+        out << "      \"status\": \"applied\",\n";
+        out << "      \"components_removed\": " << removed.components_removed << ",\n";
+        out << "      \"faces_removed\": " << removed.faces_removed << "\n";
+        out << "    },\n";
+    }
+    if (!report.fix_non_manifold_applied) {
+        out << "    \"fix_non_manifold\": \"off\"\n";
+    } else {
+        const RepairReport& fixed = report.fix_non_manifold;
+        out << "    \"fix_non_manifold\": {\n";
+        out << "      \"status\": \"applied\",\n";
+        out << "      \"non_manifold_edges_fixed\": " << fixed.non_manifold_edges_fixed << "\n";
+        out << "    }\n";
+    }
     out << "  }\n";
     out << "}\n";
     return out.str();
@@ -108,13 +125,25 @@ std::string stats_report_json(const StatsReport& report) {
 
 void write_stats_report(const std::string& path, const StatsReport& report) {
     const std::string text = stats_report_json(report);
-    std::ofstream file(path, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("failed to open " + path + " for writing");
+    // Write to a temp file in the same directory and rename it over the
+    // destination, so a failure mid-write leaves the old file untouched
+    // instead of a truncated one.
+    const std::string temp = byteio::temp_path_for(path);
+    try {
+        std::ofstream file(temp, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("failed to open " + path + " for writing");
+        }
+        file << text;
+        file.flush();
+        byteio::check_stream(file, path);
+        file.close();
+        byteio::check_stream(file, path);
+    } catch (...) {
+        byteio::remove_temp_file(temp);
+        throw;
     }
-    file << text;
-    file.flush();
-    byteio::check_stream(file, path);
+    byteio::commit_temp_file(temp, path);
 }
 
 }  // namespace meshready

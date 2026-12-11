@@ -13,8 +13,10 @@ struct SkippedBoundary {
     std::string reason;
 };
 
-// Result of one repair pass. Component removal and non-manifold repair still
-// leave their counters at zero.
+// Result of one repair pass. Each pass fills only the counters it owns:
+// fill_small_holes fills the hole counters, remove_small_components fills
+// components_removed and faces_removed, and fix_non_manifold fills
+// non_manifold_edges_fixed. The rest stay zero.
 struct RepairReport {
     int max_boundary_edges = 0;
     int boundary_loops_found = 0;
@@ -31,13 +33,24 @@ struct RepairReport {
     int non_manifold_edges_fixed = 0;
 };
 
+// Largest boundary loop accepted for hole filling, in edges. The CLI, the
+// viewer, and the WebAssembly entry point all reject larger values, and the
+// dynamic program below refuses to triangulate longer loops, so no caller
+// can make triangulation run in O(n^3) time on an unbounded n. Loops longer
+// than this are reported as "boundary too long to triangulate".
+inline constexpr int kMaxBoundaryEdges = 512;
+
 // Fill boundary loops that have at most max_boundary_edges edges.
 //
 // Closed loops are found with the half-edge walk. The largest loop (most
 // edges, then the longer perimeter) is kept whenever the mesh has two or more
 // loops, so an open surface is not forced watertight. A lone loop is a hole
-// in an otherwise closed surface and is filled when it is small enough.
-// Loops that touch a non-manifold edge or vertex are skipped.
+// in an otherwise closed surface and is filled when it is small enough,
+// unless it is the outer boundary of an already triangulated open surface:
+// a lone loop whose fan diagonal already exists as a mesh edge, or whose
+// patch cannot be inserted, is skipped as the outer boundary instead of
+// being reported as degenerate. Loops that touch a non-manifold edge or
+// vertex are skipped.
 //
 // Each filled loop is reversed to match the winding of the neighboring faces
 // and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted
@@ -56,21 +69,43 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges);
 
 // Remove small connected components.
 //
-// TODO(repair): When keep_largest is true, keep only the component with the
-// most faces (break ties by the lowest face index) and remove every other
-// component. When keep_largest is false, remove each component whose face
-// count is strictly less than min_faces. Drop vertices that belonged only to
-// removed faces. Set components_removed and faces_removed.
-// This stub does not modify the mesh.
+// When keep_largest is true, keep only the component with the most faces
+// (break ties by the lowest face index) and remove every other component.
+// When keep_largest is false, remove each component whose face count is
+// strictly less than min_faces, so min_faces <= 1 removes nothing. Drop
+// vertices that belonged only to removed faces. Set components_removed and
+// faces_removed. An empty mesh is returned unchanged; removing every
+// component leaves an empty mesh, which is not an error.
+//
+// The mesh is rebuilt with from_soup(), so kept faces keep their relative
+// order and the half-edge structure, twins, and degenerate-face tally are
+// rebuilt from scratch. Callers run this pass before fix_non_manifold and
+// fill_small_holes.
 RepairReport remove_small_components(HalfedgeMesh& mesh, int min_faces, bool keep_largest);
 
 // Make every edge incident to at most two oppositely oriented faces.
 //
-// TODO(repair): Split vertices along non-manifold edges (more than two
-// incident faces, or two faces wound the same way) so each edge becomes
-// manifold or boundary. Do not crash on non-manifold input. Set
-// non_manifold_edges_fixed.
-// This stub does not modify the mesh.
+// Algorithm: for each original vertex, partition its incident faces into
+// umbrellas connected only by manifold edges incident to that vertex.
+// Non-manifold edges never link faces, so the faces on a non-manifold edge
+// land in different umbrellas, as do the faces around a pinched vertex
+// (several umbrellas meeting at one vertex with no non-manifold edge).
+// Each umbrella gets its own copy of the vertex, with the same coordinates,
+// and the mesh is rebuilt with from_soup(..., weld=false), so the
+// half-edge structure and twins are rebuilt from scratch. Faces are never
+// deleted.
+//
+// Invariants: face count is unchanged; the multiset of vertex coordinates
+// is unchanged except for duplicated coordinates; the vertex count grows
+// exactly by the number of extra copies; an empty mesh is a no-op; a mesh
+// whose vertices all have a single umbrella (tetrahedron, cube) is
+// unchanged; after a successful pass non_manifold_edges() is empty, and a
+// second call is a no-op. The pass is repeated (at most 5 times) while it
+// makes progress, in case one split exposes another; if non-manifold edges
+// still remain afterwards, non_manifold_edges_fixed counts only the edges
+// actually removed, and the mesh is left in the best state reached.
+// Set non_manifold_edges_fixed to the number of non-manifold edges removed
+// (the input count when the mesh is fully fixed).
 RepairReport fix_non_manifold(HalfedgeMesh& mesh);
 
 }  // namespace meshready

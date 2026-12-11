@@ -1,6 +1,6 @@
 # Design
 
-MeshReady repairs triangle meshes from STL and PLY files. This document describes what is implemented, how the topology queries are defined, and what the remaining repair stubs are meant to become.
+MeshReady repairs triangle meshes from STL and PLY files. This document describes what is implemented, how the topology queries are defined, and what the remaining repair stub is meant to become.
 
 ## What this version does
 
@@ -16,16 +16,13 @@ Implemented:
 - a hand-written JSON stats report
 - an optional PLY per-face `added` property, written by `--mark-added`
 
-Hole filling is implemented. See `docs/hole-filling.md`.
-
-Not implemented yet (the functions exist and return without changing the mesh):
-
-- `remove_small_components(min_faces, keep_largest)`
-- `fix_non_manifold()`
+Hole filling, component removal, and non-manifold repair are implemented. See `docs/hole-filling.md`.
 
 There is no third-party mesh library. The half-edge structure, the file parsers, and the repair code use only the C++17 standard library.
 
-`wasm/meshready_wasm.cpp` is an optional Emscripten binding, compiled only when `MESHREADY_WASM` is on. It calls `load_mesh_bytes`, `fill_small_holes`, and `write_mesh_bytes` and always writes binary little-endian PLY with the per-face `added` property. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
+`wasm/meshready_wasm.cpp` is an optional Emscripten binding, compiled only when `MESHREADY_WASM` is on. It calls `load_mesh_bytes`, `fill_small_holes`, and `write_mesh_bytes` and always writes binary little-endian PLY with the per-face `added` property. It does not run component removal or non-manifold repair, so its JSON report says `"off"` for both. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
+
+The viewer keeps large files off the main thread: `viewer/js/parse-worker.js` parses STL/PLY and computes boundary edges in a worker, and `viewer/js/repair-worker.js` runs the WebAssembly repair in another one. Both sides enforce the same 100 MB input limit (`MAX_MESH_BYTES` in `viewer/js/parse.js`, `kMaxInputBytes` in `wasm/meshready_wasm.cpp`): a file over the limit asks for confirmation before loading and is refused by in-browser repair. Cancelling a repair terminates the repair worker and a fresh one is created on the next run, because a running `repairMesh()` call cannot process a cancel message. three.js 0.187.0 is vendored under `viewer/vendor/` and `viewer/index.html` sets a same-origin Content-Security-Policy, so the viewer loads no JavaScript from a third party; the Pages workflow needs no extra step because the vendored files are committed with the rest of `viewer/`.
 
 ## Half-edge mesh
 
@@ -68,7 +65,7 @@ PLY reading follows the header. Vertex properties other than `x`, `y`, and `z` a
 
 The ASCII PLY writer stores coordinates as `double` so a text round-trip keeps the full value. The binary PLY writer stores coordinates as little-endian `float`.
 
-`--mark-added` adds a per-face `property uchar added` to PLY output. The value is 0 for a face that was already loaded and 1 for a face appended by repair. Hole filling only appends, so the flags line up with the new faces. The property is omitted unless the flag is set, and STL output never includes it (`--mark-added` with an `.stl` path is an error). On read, an integer face scalar named `added` is stored in `TriangleSoup::face_added`. A float or list with that name is skipped, the same as any other extra face field. The half-edge mesh does not keep the flags; `to_soup()` leaves `face_added` empty.
+`--mark-added` adds a per-face `property uchar added` to PLY output. The value is 0 for a face that was already loaded and survived component removal, and 1 for a face appended by repair. Component removal runs before hole filling and deletes faces, so the CLI captures the face count after removal and before filling; hole filling only appends, so the flags line up with the new faces. The property is omitted unless the flag is set, and STL output never includes it (`--mark-added` with an `.stl` path is an error). On read, an integer face scalar named `added` is stored in `TriangleSoup::face_added`. A float or list with that name is skipped, the same as any other extra face field. The half-edge mesh does not keep the flags; `to_soup()` leaves `face_added` empty.
 
 ## Repair policy
 
@@ -82,14 +79,18 @@ Hole filling is for open surfaces. Intraoral scans are one example: the scan is 
 
 The triangulation is a minimum-area, dihedral-weighted dynamic program in the style of Liepa 2003, with a fan when that program cannot cover the polygon. Refinement and fairing of new interior vertices are not implemented.
 
-The other two passes are still stubs. Their intended behavior:
+Repairs run in this order: `remove_small_components`, then `fix_non_manifold`, then `fill_small_holes` — clear noise first, repair topology next, fill holes last. The CLI flags are `--remove-small-components <min_faces>` (with an optional `--keep-largest` modifier), `--fix-non-manifold`, and `--fill-holes <max_boundary_edges>`.
+
+The CLI validates its outputs before loading or repairing anything: the output and report paths must differ from the input path and from each other, and their parent directories must exist. The mesh and the report are written atomically — each to a temporary file in the same directory, renamed over the destination after a successful flush — so a failed run never leaves a truncated file. `add_triangle()` finds its edges through an `unordered_map` from undirected edge key to edge index (the same key `from_soup()` uses) instead of scanning all edges, and the full invariant check runs once at the end of `fill_small_holes()` rather than after every added triangle.
 
 Component removal drops scanner-noise specks:
 
-- If `keep_largest` is false, delete each component with fewer than `min_faces` faces.
-- If `keep_largest` is true, keep the component with the most faces (ties go to the lowest face index) and delete the others.
+- If `keep_largest` is false, delete each component with fewer than `min_faces` faces. `min_faces <= 1` deletes nothing.
+- If `keep_largest` is true, keep the component with the most faces (ties go to the lowest face index) and delete the others; `min_faces` is ignored.
+- Deleting every component leaves an empty mesh, which is not an error, and an empty mesh is returned unchanged.
+- The mesh is rebuilt from the kept faces with `from_soup()`, so kept faces keep their relative order and vertices used only by removed faces are dropped.
 
-Non-manifold repair splits vertices along edges that are not manifold pairs, so each remaining edge has at most two incident faces, without aborting on the input.
+Non-manifold repair splits vertices along non-manifold edges (and pinched vertices): for each vertex, its incident faces are partitioned into umbrellas linked only by manifold edges incident to that vertex, and each umbrella gets its own copy of the vertex at the same coordinates. The mesh is rebuilt with `from_soup(..., weld=false)`; no faces are deleted, the face count is unchanged, and the pass is repeated (at most 5 times) while it makes progress. The WASM entry point does not run this pass; it is CLI-only for now.
 
 ## Data
 

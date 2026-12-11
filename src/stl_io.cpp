@@ -317,13 +317,25 @@ void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
 void write_stl_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
     // Reject a bad mesh before creating the file.
     check_stl_soup(soup);
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-        throw std::runtime_error("failed to open " + path + " for writing");
+    // Write to a temp file in the same directory and rename it over the
+    // destination, so a failure mid-write leaves the old file untouched
+    // instead of a truncated one.
+    const std::string temp = byteio::temp_path_for(path);
+    try {
+        std::ofstream out(temp, std::ios::binary);
+        if (!out) {
+            throw std::runtime_error("failed to open " + path + " for writing");
+        }
+        write_stl_stream(out, soup, ascii);
+        out.flush();
+        byteio::check_stream(out, path);
+        out.close();
+        byteio::check_stream(out, path);
+    } catch (...) {
+        byteio::remove_temp_file(temp);
+        throw;
     }
-    write_stl_stream(out, soup, ascii);
-    out.flush();
-    byteio::check_stream(out, path);
+    byteio::commit_temp_file(temp, path);
 }
 
 }  // namespace meshready
