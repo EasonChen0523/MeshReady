@@ -43,21 +43,10 @@ function loadModule() {
 }
 
 async function handle(message) {
-    if (!message || message.type === "ping") {
-        try {
-            await loadModule();
-            globalThis.postMessage({ type: "ping", id: message.id, ok: true });
-        } catch (error) {
-            globalThis.postMessage({
-                type: "ping",
-                id: message.id,
-                ok: false,
-                error: unavailableMessage(error),
-            });
-        }
-        return;
-    }
-    if (message.type !== "repair") {
+    // No ping/load on page load: the WebAssembly module is fetched and
+    // initialised lazily by the first repair request (loadModule below),
+    // so viewing the demo does not download it.
+    if (!message || message.type !== "repair") {
         return;
     }
     // Reject oversized input before loading the WebAssembly module or
@@ -91,7 +80,8 @@ async function handle(message) {
     try {
         const input = new Uint8Array(message.bytes);
         const result = ready.repairMesh(input, message.filename, message.maxBoundaryEdges | 0,
-            Boolean(message.removeFloating));
+            Boolean(message.removeFloating), Boolean(message.fixNonManifold),
+            Boolean(message.weldDuplicates));
         if (!result || !result.ok) {
             globalThis.postMessage({
                 type: "repair",

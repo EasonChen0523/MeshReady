@@ -275,6 +275,14 @@ function vertexAndFace(elements) {
     if (!names.has("x") || !names.has("y") || !names.has("z")) {
         plyError("vertex element must have x, y, and z properties");
     }
+    // A repeated coordinate would silently overwrite the earlier value
+    // while reading, so reject it instead of guessing which one wins.
+    for (const axis of ["x", "y", "z"]) {
+        const count = vertex.properties.filter((property) => property.name === axis).length;
+        if (count > 1) {
+            plyError(`duplicate vertex property '${axis}'`);
+        }
+    }
     return { vertex, face };
 }
 
@@ -442,6 +450,9 @@ function parsePlyAscii(bytes, header) {
         }
         faces.push(triangle[0], triangle[1], triangle[2]);
     }
+    if (cursor.index < tokens.length) {
+        plyError(`unexpected extra data after the declared elements (${tokens.length - cursor.index} extra tokens)`);
+    }
     const packed = packIndexed(vertices, faces, added ? new Uint8Array(added) : null);
     packed.formatLabel = "PLY ASCII";
     return packed;
@@ -544,6 +555,9 @@ function parsePlyBinary(bytes, header) {
             }
         }
         faces.push(triangle[0], triangle[1], triangle[2]);
+    }
+    if (offset !== bytes.length) {
+        plyError(`unexpected extra data after the declared elements (${bytes.length - offset} extra bytes)`);
     }
     const packed = packIndexed(vertices, faces, added ? new Uint8Array(added) : null);
     packed.formatLabel = "PLY binary";
@@ -708,6 +722,9 @@ function parseStlBinary(bytes) {
     if (84 + count * 50 > bytes.length) {
         stlError("triangle count exceeds file size");
     }
+    if (84 + count * 50 < bytes.length) {
+        stlError(`unexpected extra data after the declared triangles (${bytes.length - (84 + count * 50)} extra bytes)`);
+    }
     const corners = [];
     let offset = 84;
     for (let triangle = 0; triangle < count; triangle += 1) {
@@ -733,11 +750,18 @@ function parseStlBinary(bytes) {
 // Undirected edges used by exactly one triangle. Non-manifold edges (more
 // than two faces) are not included.
 export function boundaryEdges(positions, indices) {
+    const vertexCount = positions.length / 3;
     const counts = new Map();
+    // Numeric key instead of a "low,high" string: low * vertexCount + high
+    // is unique for indices below vertexCount (parsing guarantees that) and
+    // stays an exact integer while vertexCount^2 < 2^53, i.e. up to about
+    // 94 million vertices. A 100 MB file holds far fewer than that, so the
+    // key cannot collide or lose precision here. (low * 2**32 + high would
+    // exceed Number.MAX_SAFE_INTEGER for large indices.)
     const touch = (i, j) => {
         const low = i < j ? i : j;
         const high = i < j ? j : i;
-        const key = `${low},${high}`;
+        const key = low * vertexCount + high;
         counts.set(key, (counts.get(key) || 0) + 1);
     };
     for (let index = 0; index < indices.length; index += 3) {
@@ -751,9 +775,8 @@ export function boundaryEdges(positions, indices) {
         if (used !== 1) {
             continue;
         }
-        const comma = key.indexOf(",");
-        const low = Number(key.slice(0, comma));
-        const high = Number(key.slice(comma + 1));
+        const low = Math.floor(key / vertexCount);
+        const high = key % vertexCount;
         segments.push(
             positions[low * 3], positions[low * 3 + 1], positions[low * 3 + 2],
             positions[high * 3], positions[high * 3 + 1], positions[high * 3 + 2],

@@ -25,6 +25,17 @@ const display = {
 
 let copying = false;
 
+// Render on demand: the frame loop below only draws when something marked
+// the scene dirty. Damping is off, so a still camera needs no redraws;
+// every camera move (OrbitControls dispatches "change", including the
+// linked view and double-click focus), resize, display toggle, mesh load,
+// fit/focus, and repair result marks it dirty again.
+let renderDirty = true;
+
+function requestRender() {
+    renderDirty = true;
+}
+
 function linkCameras(source, dest) {
     source.controls.addEventListener("change", () => {
         if (copying) {
@@ -42,6 +53,12 @@ function linkCameras(source, dest) {
 
 linkCameras(beforeView, afterView);
 linkCameras(afterView, beforeView);
+beforeView.controls.addEventListener("change", requestRender);
+afterView.controls.addEventListener("change", requestRender);
+window.addEventListener("resize", requestRender);
+document.addEventListener("visibilitychange", requestRender);
+beforeCanvas.addEventListener("webglcontextrestored", requestRender);
+afterCanvas.addEventListener("webglcontextrestored", requestRender);
 
 function setStatus(message, isError = false) {
     statusEl.textContent = message;
@@ -85,6 +102,7 @@ function applyDisplay() {
     beforeView.setDisplay(display);
     afterView.setDisplay(display);
     refreshHint();
+    requestRender();
 }
 
 function showMesh(slot, mesh, filename) {
@@ -97,6 +115,7 @@ function showMesh(slot, mesh, filename) {
     });
     document.querySelector(`#${slot}-meta`).textContent = meshSummary(mesh, filename);
     refreshHint();
+    requestRender();
 }
 
 // Parsing runs in a dedicated worker so a large file cannot freeze the
@@ -250,6 +269,20 @@ function showReport(text, filename, extras = null) {
             addRow(list, label, String(data[key]));
         }
     }
+    const diagnosis = data.diagnosis && data.diagnosis.duplicate_points;
+    if (diagnosis && typeof diagnosis === "object") {
+        for (const [key, label] of [
+            ["exact_duplicate_groups", "Duplicate points (exact groups)"],
+            ["exact_duplicate_vertices", "Duplicate points (exact vertices)"],
+            ["near_duplicate_groups", "Duplicate points (near groups)"],
+            ["near_duplicate_vertices", "Duplicate points (near vertices)"],
+            ["epsilon", "Duplicate-point epsilon"],
+        ]) {
+            if (diagnosis[key] !== undefined) {
+                addRow(list, label, String(diagnosis[key]));
+            }
+        }
+    }
     const repairs = data.repairs;
     if (repairs && typeof repairs === "object") {
         const fill = repairs.fill_small_holes;
@@ -277,6 +310,20 @@ function showReport(text, filename, extras = null) {
                         .map((item) => `${item.edge_count} ${item.reason}`)
                         .join("; ");
                 addRow(list, "Skipped loops", summary);
+            }
+        }
+        const welded = repairs.weld_duplicate_points;
+        if (welded !== undefined) {
+            if (welded === "off" || typeof welded !== "object") {
+                addRow(list, "Weld duplicate points", String(welded));
+            } else {
+                addRow(list, "Weld duplicate points", String(welded.status || "applied"));
+                if (welded.vertices_merged !== undefined) {
+                    addRow(list, "Vertices merged", String(welded.vertices_merged));
+                }
+                if (welded.faces_removed !== undefined) {
+                    addRow(list, "Weld faces removed", String(welded.faces_removed));
+                }
             }
         }
         const removed = repairs.remove_small_components;
@@ -366,6 +413,7 @@ function fit() {
         view.camera.far = distance * 40;
         view.place(position, center);
     }
+    requestRender();
     return true;
 }
 
@@ -449,6 +497,7 @@ document.querySelector("#focus-holes").addEventListener("click", () => {
         view.camera.far = distance * 100;
         view.place(position, center);
     }
+    requestRender();
     setStatus("Focused on the boundary edges. Double-click a hole to centre it, wheel to zoom closer.");
 });
 document.querySelector("#load-demo").addEventListener("click", () => {
@@ -501,8 +550,14 @@ async function loadDemo() {
 
 function frame() {
     requestAnimationFrame(frame);
-    beforeView.resize();
-    afterView.resize();
+    // resize() reports whether the canvas size or pixel ratio changed, so
+    // layout changes redraw even without a window resize event.
+    const resizedBefore = beforeView.resize();
+    const resizedAfter = afterView.resize();
+    if (!renderDirty && !resizedBefore && !resizedAfter) {
+        return;
+    }
+    renderDirty = false;
     beforeView.render();
     afterView.render();
 }
@@ -641,13 +696,17 @@ async function runRepair() {
     const started = performance.now();
     try {
         const copy = beforeSource.bytes.slice(0);
+        const weldDuplicates = document.querySelector("#weld-duplicates").checked;
         const removeFloating = document.querySelector("#remove-floating").checked;
+        const fixNonManifold = document.querySelector("#fix-non-manifold").checked;
         const result = await callWorker({
             type: "repair",
             bytes: copy,
             filename,
             maxBoundaryEdges,
+            weldDuplicates,
             removeFloating,
+            fixNonManifold,
         }, [copy]);
         if (generation !== beforeGeneration) {
             setStatus("Repair finished after Before changed, so that result was not shown.");
@@ -658,9 +717,14 @@ async function runRepair() {
             setStatus(result.error || "Repair failed.", true);
             if (result.error && result.error.includes("In-browser repair is unavailable")) {
                 setRepairNote(result.error);
+            } else {
+                // The module loaded (it produced this error), so the
+                // "loads on first Repair" note no longer applies.
+                setRepairNote("");
             }
             return;
         }
+        setRepairNote("");
         repairDownload = {
             ply: result.ply,
             report: result.reportJson,
@@ -688,19 +752,9 @@ async function runRepair() {
     }
 }
 
-async function probeRepair() {
-    setRepairNote("Checking the in-browser repair module…");
-    try {
-        const result = await callWorker({ type: "ping" });
-        if (result.ok) {
-            setRepairNote("");
-        } else {
-            setRepairNote(result.error || "In-browser repair is unavailable.");
-        }
-    } catch (error) {
-        setRepairNote(error.message || "In-browser repair is unavailable.");
-    }
-}
+// The repair module is not probed or loaded on page load; the first
+// Repair click creates the worker and loads it, and runRepair reports
+// "In-browser repair is unavailable" in the repair note if that fails.
 
 document.querySelector("#repair").addEventListener("click", () => {
     runRepair();
@@ -724,4 +778,3 @@ window.__meshreadyBooted = true;
 applyDisplay();
 frame();
 loadDemo();
-probeRepair();

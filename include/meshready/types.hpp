@@ -63,6 +63,11 @@ enum class MeshFormat {
     StlBinary,
     PlyAscii,
     PlyBinaryLittleEndian,
+    // Binary little-endian PLY with double (float64) x/y/z vertex
+    // coordinates, instead of the float32 coordinates PlyBinaryLittleEndian
+    // writes. Reading a binary PLY whose x/y/z properties are all double
+    // reports this format.
+    PlyBinaryLittleEndianDouble,
 };
 
 }  // namespace meshready

@@ -63,26 +63,6 @@ bool contains_null(const std::vector<unsigned char>& data) {
     return std::find(data.begin(), data.end(), static_cast<unsigned char>(0)) != data.end();
 }
 
-bool contains_keyword(const std::vector<unsigned char>& data, const char* keyword) {
-    const std::size_t length = std::strlen(keyword);
-    if (length == 0 || data.size() < length) {
-        return false;
-    }
-    for (std::size_t start = 0; start + length <= data.size(); ++start) {
-        bool match = true;
-        for (std::size_t index = 0; index < length; ++index) {
-            if (std::tolower(data[start + index]) != static_cast<unsigned char>(keyword[index])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool binary_size_matches(const std::vector<unsigned char>& data) {
     if (data.size() < 84) {
         return false;
@@ -93,16 +73,13 @@ bool binary_size_matches(const std::vector<unsigned char>& data) {
 }
 
 bool stl_is_ascii(const std::vector<unsigned char>& data) {
-    if (!starts_with_solid(data) || contains_null(data)) {
+    // An exact binary size match wins over any text heuristic: a binary STL
+    // header may start with "solid" and contain the word "facet", and it is
+    // still binary. Only when the size does not match do we try ASCII.
+    if (binary_size_matches(data)) {
         return false;
     }
-    // A binary STL can start with the bytes "solid". If the byte count is an
-    // exact binary STL and the text keywords are absent, treat it as binary.
-    if (binary_size_matches(data) && !contains_keyword(data, "facet") &&
-        !contains_keyword(data, "endsolid")) {
-        return false;
-    }
-    return true;
+    return starts_with_solid(data) && !contains_null(data);
 }
 
 double parse_double(const std::string& token, const std::string& context) {
@@ -225,6 +202,10 @@ ImportedSoup read_stl_binary(const std::vector<unsigned char>& data, const std::
     if (static_cast<std::uint64_t>(data.size()) < need) {
         throw std::runtime_error("STL binary: triangle count exceeds file size in " + path);
     }
+    if (static_cast<std::uint64_t>(data.size()) > need) {
+        throw std::runtime_error("STL binary: trailing extra bytes after triangle data in " +
+                                 path);
+    }
 
     ImportedSoup imported;
     imported.format = MeshFormat::StlBinary;
@@ -267,16 +248,14 @@ ImportedSoup read_stl_bytes(const std::vector<unsigned char>& data, const std::s
 namespace {
 
 void check_stl_soup(const TriangleSoup& soup) {
-    validate_soup_indices(soup);
+    validate_soup(soup);
     if (soup.faces.size() > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
         throw std::runtime_error("STL: triangle count does not fit in a binary STL");
     }
 }
 
-}  // namespace
-
-void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
-    check_stl_soup(soup);
+// Writes without validating; callers validate once via check_stl_soup().
+void write_stl_stream_unchecked(std::ostream& out, const TriangleSoup& soup, bool ascii) {
     if (ascii) {
         out << std::setprecision(std::numeric_limits<double>::max_digits10);
         out << "solid meshready\n";
@@ -314,6 +293,13 @@ void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
     }
 }
 
+}  // namespace
+
+void write_stl_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
+    check_stl_soup(soup);
+    write_stl_stream_unchecked(out, soup, ascii);
+}
+
 void write_stl_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
     // Reject a bad mesh before creating the file.
     check_stl_soup(soup);
@@ -326,7 +312,7 @@ void write_stl_file(const std::string& path, const TriangleSoup& soup, bool asci
         if (!out) {
             throw std::runtime_error("failed to open " + path + " for writing");
         }
-        write_stl_stream(out, soup, ascii);
+        write_stl_stream_unchecked(out, soup, ascii);  // already validated above
         out.flush();
         byteio::check_stream(out, path);
         out.close();

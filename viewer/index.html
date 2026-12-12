@@ -50,8 +50,14 @@
     <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> <span class="swatch added"></span> Added faces</label>
     <span id="added-hint" class="hint"></span>
     <span class="toolbar-gap"></span>
+    <label title="Merge duplicate points (vertices within 0.0001 units) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
+      <input id="weld-duplicates" type="checkbox"> Weld duplicate points
+    </label>
     <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
       <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
+    </label>
+    <label title="Split non-manifold edges (edges shared by more than two faces) before hole filling, by duplicating vertices. Faces are kept; only vertices are split.">
+      <input id="fix-non-manifold" type="checkbox"> Fix non-manifold
     </label>
     <label title="Fill boundary loops of at most this many edges on the Before mesh. 32 is a starting value for small holes. A larger value is slower when a long loop is filled.">
       Max hole edges
@@ -61,7 +67,7 @@
     <button id="cancel-repair" type="button" hidden>Cancel repair</button>
   </div>
   <p class="meta">Mouse: drag to rotate · right-drag to pan · wheel zooms to the cursor · double-click a point to focus it. Before and After cameras stay linked.</p>
-  <p id="repair-note" class="meta"></p>
+  <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
   <p id="status" role="status"></p>
   <main>
     <section class="pane" id="before-pane">

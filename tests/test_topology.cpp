@@ -4,6 +4,7 @@
 #include "meshready/halfedge_mesh.hpp"
 #include "meshready/io.hpp"
 #include "meshready/repair.hpp"
+#include "meshready/report.hpp"
 
 #include <algorithm>
 #include <array>
@@ -447,6 +448,165 @@ void test_fix_then_fill() {
     EXPECT_EQ(fixed_edged.non_manifold_edge_count(), 0);
 }
 
+
+// Square split along a seam: vertices 4 and 5 duplicate 0 and 2 exactly,
+// so the two triangles share no edge and form two components.
+TriangleSoup make_seam_square(double seam_offset = 0) {
+    TriangleSoup soup;
+    soup.vertices = {
+        {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+        {seam_offset, 0, 0}, {1 + seam_offset, 1, 0},
+    };
+    soup.faces = {{0, 1, 2}, {4, 5, 3}};
+    return soup;
+}
+
+void test_duplicate_points_exact() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_seam_square(), false);
+    EXPECT_STATS(mesh, 6, 2, 6, 2, 2, 0);
+    const auto diagnosis = meshready::diagnose_duplicate_points(mesh);
+    EXPECT_EQ(diagnosis.exact_duplicate_groups, 2);
+    EXPECT_EQ(diagnosis.exact_duplicate_vertices, 2);
+    EXPECT_EQ(diagnosis.near_duplicate_groups, 0);
+    EXPECT_EQ(diagnosis.near_duplicate_vertices, 0);
+    // Diagnosis is read-only: the seam survives until welding is asked for.
+    EXPECT_STATS(mesh, 6, 2, 6, 2, 2, 0);
+
+    const auto welded = meshready::weld_duplicate_points(mesh, 0);
+    EXPECT_EQ(welded.vertices_merged, 2);
+    EXPECT_EQ(welded.faces_removed, 0);
+    EXPECT(welded.weld_epsilon == 0);
+    // One square: the seam edge is now shared, one component, one loop.
+    EXPECT_STATS(mesh, 4, 2, 5, 1, 1, 0);
+    const auto after = meshready::diagnose_duplicate_points(mesh);
+    EXPECT_EQ(after.exact_duplicate_groups, 0);
+    EXPECT_EQ(after.exact_duplicate_vertices, 0);
+    // A second weld is a no-op.
+    const auto again = meshready::weld_duplicate_points(mesh, 0);
+    EXPECT_EQ(again.vertices_merged, 0);
+    EXPECT_EQ(again.faces_removed, 0);
+    EXPECT_STATS(mesh, 4, 2, 5, 1, 1, 0);
+}
+
+void test_duplicate_points_near() {
+    // Seam vertices offset by half the default epsilon: near, not exact.
+    HalfedgeMesh mesh =
+        HalfedgeMesh::from_soup(make_seam_square(0.5 * meshready::kDefaultDuplicateEpsilon),
+                                false);
+    const auto diagnosis = meshready::diagnose_duplicate_points(mesh);
+    EXPECT_EQ(diagnosis.exact_duplicate_groups, 0);
+    EXPECT_EQ(diagnosis.exact_duplicate_vertices, 0);
+    EXPECT_EQ(diagnosis.near_duplicate_groups, 2);
+    EXPECT_EQ(diagnosis.near_duplicate_vertices, 2);
+    // An exact weld must not merge them.
+    HalfedgeMesh exact_only = mesh;
+    const auto exact_weld = meshready::weld_duplicate_points(exact_only, 0);
+    EXPECT_EQ(exact_weld.vertices_merged, 0);
+    EXPECT_STATS(exact_only, 6, 2, 6, 2, 2, 0);
+    // The default epsilon weld does, keeping the lowest-index positions.
+    const auto welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.vertices_merged, 2);
+    EXPECT_EQ(welded.faces_removed, 0);
+    EXPECT_STATS(mesh, 4, 2, 5, 1, 1, 0);
+    EXPECT(mesh.to_soup().vertices[0] == Vec3({0, 0, 0}));
+    EXPECT(mesh.to_soup().vertices[2] == Vec3({1, 1, 0}));
+
+    // Offset beyond the default epsilon: reported clean, nothing merges,
+    // until the caller passes a larger epsilon.
+    HalfedgeMesh far = HalfedgeMesh::from_soup(make_seam_square(0.01), false);
+    const auto far_diagnosis = meshready::diagnose_duplicate_points(far);
+    EXPECT_EQ(far_diagnosis.near_duplicate_groups, 0);
+    EXPECT_EQ(far_diagnosis.near_duplicate_vertices, 0);
+    EXPECT_EQ(meshready::weld_duplicate_points(far).vertices_merged, 0);
+    EXPECT_EQ(meshready::weld_duplicate_points(far, 0.02).vertices_merged, 2);
+    EXPECT_STATS(far, 4, 2, 5, 1, 1, 0);
+}
+
+void test_duplicate_points_degenerate_face_removed() {
+    // Vertex 2 sits within epsilon of vertex 1, so face {0,1,2} collapses
+    // to a repeated corner when welded and must be dropped, not written.
+    TriangleSoup soup;
+    soup.vertices = {{0, 0, 0}, {1, 0, 0}, {1, 0.5 * meshready::kDefaultDuplicateEpsilon, 0},
+                     {0, 1, 0}};
+    soup.faces = {{0, 1, 3}, {0, 1, 2}};
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    // Both faces use edge 0-1 in the same direction: non-manifold, no loop.
+    EXPECT_STATS(mesh, 4, 2, 5, 0, 1, 1);
+    const auto welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.vertices_merged, 1);
+    EXPECT_EQ(welded.faces_removed, 1);
+    EXPECT_STATS(mesh, 3, 1, 3, 1, 1, 0);
+    EXPECT_EQ(mesh.skipped_degenerate_face_count(), 1);
+}
+
+void test_duplicate_points_chaining_and_empty() {
+    // Transitive chaining: 0, 0.9e, 1.8e form one cluster at epsilon e
+    // even though the ends are 1.8e apart. Unused vertices still count.
+    const double e = meshready::kDefaultDuplicateEpsilon;
+    TriangleSoup soup;
+    soup.vertices = {{0, 0, 0}, {0.9 * e, 0, 0}, {1.8 * e, 0, 0}, {5, 5, 5}};
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const auto diagnosis = meshready::diagnose_duplicate_points(mesh);
+    EXPECT_EQ(diagnosis.exact_duplicate_vertices, 0);
+    EXPECT_EQ(diagnosis.near_duplicate_groups, 1);
+    EXPECT_EQ(diagnosis.near_duplicate_vertices, 2);
+    const auto welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.vertices_merged, 2);
+    EXPECT_EQ(mesh.vertex_count(), 2);
+
+    HalfedgeMesh empty = HalfedgeMesh::from_soup(TriangleSoup{}, false);
+    const auto empty_diagnosis = meshready::diagnose_duplicate_points(empty);
+    EXPECT_EQ(empty_diagnosis.exact_duplicate_groups, 0);
+    EXPECT_EQ(empty_diagnosis.near_duplicate_groups, 0);
+    EXPECT_EQ(meshready::weld_duplicate_points(empty).vertices_merged, 0);
+
+    // Negative and non-finite epsilons are rejected, not treated as 0.
+    bool threw = false;
+    try {
+        (void)meshready::diagnose_duplicate_points(mesh, -1);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    EXPECT(threw);
+    threw = false;
+    try {
+        (void)meshready::weld_duplicate_points(
+            mesh, std::numeric_limits<double>::quiet_NaN());
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    EXPECT(threw);
+}
+
+void test_duplicate_points_report_json() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_seam_square(), false);
+    meshready::StatsReport stats;
+    stats.input_path = "seam.ply";
+    stats.output_path = "seam_out.ply";
+    stats.input_format = "ply_ascii";
+    stats.output_format = "ply_binary_little_endian";
+    stats.diagnosis = meshready::diagnose_duplicate_points(mesh);
+    stats.weld_duplicate_points_applied = true;
+    stats.weld_duplicate_points = meshready::weld_duplicate_points(mesh, 0);
+    stats.stats = mesh.stats();
+    const std::string text = meshready::stats_report_json(stats);
+    EXPECT(text.find("\"diagnosis\": {") != std::string::npos);
+    EXPECT(text.find("\"exact_duplicate_groups\": 2") != std::string::npos);
+    EXPECT(text.find("\"exact_duplicate_vertices\": 2") != std::string::npos);
+    EXPECT(text.find("\"near_duplicate_groups\": 0") != std::string::npos);
+    EXPECT(text.find("\"epsilon\": 1e-04") != std::string::npos);
+    EXPECT(text.find("\"weld_duplicate_points\": {") != std::string::npos);
+    EXPECT(text.find("\"vertices_merged\": 2") != std::string::npos);
+    // Existing fields keep their names and places.
+    EXPECT(text.find("\"vertices\": 4") != std::string::npos);
+    EXPECT(text.find("\"remove_small_components\": \"off\"") != std::string::npos);
+
+    meshready::StatsReport off;
+    const std::string off_text = meshready::stats_report_json(off);
+    EXPECT(off_text.find("\"weld_duplicate_points\": \"off\"") != std::string::npos);
+    EXPECT(off_text.find("\"diagnosis\": {") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -468,6 +628,11 @@ int main() {
     test_fix_non_manifold_manifold_unchanged();
     test_fix_non_manifold_empty();
     test_fix_then_fill();
+    test_duplicate_points_exact();
+    test_duplicate_points_near();
+    test_duplicate_points_degenerate_face_removed();
+    test_duplicate_points_chaining_and_empty();
+    test_duplicate_points_report_json();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

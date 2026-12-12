@@ -66,8 +66,8 @@ const imported = await import(pathToFileURL(path.join(staging, "meshready.js")).
 assert(typeof imported.default === "function", "meshready.js did not default-export a factory");
 const ready = await imported.default();
 
-function repair(bytes, filename, maxBoundaryEdges, removeFloating = false) {
-    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating);
+function repair(bytes, filename, maxBoundaryEdges, removeFloating = false, fixNonManifold = false, weldDuplicates = false) {
+    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating, fixNonManifold, weldDuplicates);
     assert(result && typeof result.ok === "boolean", "repairMesh returned no result");
     return result;
 }
@@ -89,10 +89,13 @@ assert(fill.max_boundary_edges === 8, `max ${fill.max_boundary_edges}`);
 assert(fill.holes_filled === 2, `holes_filled ${fill.holes_filled}`);
 assert(fill.faces_added === 3, `faces_added ${fill.faces_added}`);
 assert(fill.largest_boundary_preserved === true, "largest boundary was not kept");
-// Without removeFloating, component removal reports "off" instead of the
-// old "stub"; non-manifold repair is not wired into WASM at all.
+// Without the optional flags, component removal and non-manifold repair
+// report "off" instead of the old "stub".
 assert(report.repairs.remove_small_components === "off", "component removal is not off by default");
 assert(report.repairs.fix_non_manifold === "off", "non-manifold repair is not off in WASM");
+assert(report.repairs.weld_duplicate_points === "off", "weld is not off by default");
+assert(report.diagnosis && report.diagnosis.duplicate_points, "diagnosis missing");
+assert(report.diagnosis.duplicate_points.epsilon === 0.0001, "diagnosis epsilon");
 const flags = addedFlags(filled.ply);
 assert(flags.length === 60, `flag count ${flags.length}`);
 assert(flags.slice(0, 57).every((flag) => flag === 0), "input faces were marked added");
@@ -116,6 +119,66 @@ assert(defloatedRemoval.components_removed === 0, `components_removed ${defloate
 assert(defloatedRemoval.faces_removed === 0, `faces_removed ${defloatedRemoval.faces_removed}`);
 assert(defloatedReport.faces === 60, `remove-floating faces ${defloatedReport.faces}`);
 assert(defloatedReport.repairs.fill_small_holes.holes_filled === 2, "remove-floating holes_filled");
+
+// The demo is manifold, so fixing non-manifold edges first changes
+// nothing: same 57 -> 60 hole filling, zero edges fixed.
+const demoFixed = repair(before, "before.ply", 8, false, true);
+assert(demoFixed.ok, demoFixed.error || "demo fix-non-manifold repair failed");
+const demoFixedReport = JSON.parse(demoFixed.reportJson);
+const demoFix = demoFixedReport.repairs.fix_non_manifold;
+assert(demoFix.status === "applied", JSON.stringify(demoFix));
+assert(demoFix.non_manifold_edges_fixed === 0, `demo non_manifold_edges_fixed ${demoFix.non_manifold_edges_fixed}`);
+assert(demoFixedReport.faces === 60, `fix-non-manifold faces ${demoFixedReport.faces}`);
+assert(demoFixedReport.non_manifold_edges === 0, `fix-non-manifold edges ${demoFixedReport.non_manifold_edges}`);
+assert(demoFixedReport.repairs.fill_small_holes.holes_filled === 2, "fix-non-manifold holes_filled");
+const demoFixedFlags = addedFlags(demoFixed.ply);
+assert(demoFixedFlags.length === 60, `fix flag count ${demoFixedFlags.length}`);
+assert(demoFixedFlags.slice(0, 57).every((flag) => flag === 0), "fix marked input faces added");
+assert(demoFixedFlags.slice(57).every((flag) => flag === 1), "fix did not mark new faces added");
+
+// Three faces sharing the edge 0-1: that edge is non-manifold. With the
+// fix off it is reported as-is; with the fix on the vertices are split,
+// the edge count drops to zero, and no face is added or removed
+// (maxBoundaryEdges 0 keeps hole filling out of the way).
+function nonManifoldPly() {
+    const text = [
+        "ply",
+        "format ascii 1.0",
+        "element vertex 5",
+        "property float x",
+        "property float y",
+        "property float z",
+        "element face 3",
+        "property list uchar int vertex_indices",
+        "end_header",
+        "0 0 0",
+        "1 0 0",
+        "0 1 0",
+        "0 -1 0",
+        "0 0 1",
+        "3 0 1 2",
+        "3 1 0 3",
+        "3 0 1 4",
+        "",
+    ].join("\n");
+    return new TextEncoder().encode(text);
+}
+const fanKept = repair(nonManifoldPly(), "fan.ply", 0, false, false);
+assert(fanKept.ok, fanKept.error || "non-manifold fan repair failed");
+const fanKeptReport = JSON.parse(fanKept.reportJson);
+assert(fanKeptReport.faces === 3, `fan kept faces ${fanKeptReport.faces}`);
+assert(fanKeptReport.non_manifold_edges === 1, `fan kept non_manifold_edges ${fanKeptReport.non_manifold_edges}`);
+assert(fanKeptReport.repairs.fix_non_manifold === "off", "fan fix is not off by default");
+const fanFixed = repair(nonManifoldPly(), "fan.ply", 0, false, true);
+assert(fanFixed.ok, fanFixed.error || "non-manifold fan fix failed");
+const fanFixedReport = JSON.parse(fanFixed.reportJson);
+const fanFix = fanFixedReport.repairs.fix_non_manifold;
+assert(fanFix.status === "applied", JSON.stringify(fanFix));
+assert(fanFix.non_manifold_edges_fixed === 1, `fan non_manifold_edges_fixed ${fanFix.non_manifold_edges_fixed}`);
+assert(fanFixedReport.non_manifold_edges === 0, `fan fixed non_manifold_edges ${fanFixedReport.non_manifold_edges}`);
+assert(fanFixedReport.faces === 3, `fan fixed faces ${fanFixedReport.faces}`);
+const fanFlags = addedFlags(fanFixed.ply);
+assert(fanFlags.length === 3 && fanFlags.every((flag) => flag === 0), "fan fix marked faces added");
 
 // A floating fragment next to a two-triangle square: its boundary loop
 // cannot be patched, so removal (keep largest) must drop it instead.
@@ -161,6 +224,55 @@ assert(floatingRemovedReport.components === 1, `floating removed components ${fl
 const floatingFlags = addedFlags(floatingRemoved.ply);
 assert(floatingFlags.length === 2 && floatingFlags.every((flag) => flag === 0), "floating removal marked faces added");
 
+
+// Square split along a duplicated seam: vertices 4 and 5 duplicate 0 and
+// 2 exactly. Diagnosis always reports them; welding is opt-in, so without
+// the checkbox the seam (6 vertices, 2 components) survives, and with it
+// the square welds to 4 vertices and 1 component.
+function seamPly() {
+    const text = [
+        "ply",
+        "format ascii 1.0",
+        "element vertex 6",
+        "property float x",
+        "property float y",
+        "property float z",
+        "element face 2",
+        "property list uchar int vertex_indices",
+        "end_header",
+        "0 0 0",
+        "1 0 0",
+        "1 1 0",
+        "0 1 0",
+        "0 0 0",
+        "1 1 0",
+        "3 0 1 2",
+        "3 4 5 3",
+        "",
+    ].join("\n");
+    return new TextEncoder().encode(text);
+}
+const seamKept = repair(seamPly(), "seam.ply", 0);
+assert(seamKept.ok, seamKept.error || "seam kept repair failed");
+const seamKeptReport = JSON.parse(seamKept.reportJson);
+assert(seamKeptReport.vertices === 6, `seam kept vertices ${seamKeptReport.vertices}`);
+assert(seamKeptReport.components === 2, `seam kept components ${seamKeptReport.components}`);
+assert(seamKeptReport.diagnosis.duplicate_points.exact_duplicate_groups === 2, "seam exact groups");
+assert(seamKeptReport.diagnosis.duplicate_points.exact_duplicate_vertices === 2, "seam exact vertices");
+assert(seamKeptReport.repairs.weld_duplicate_points === "off", "seam weld is not off by default");
+const seamWelded = repair(seamPly(), "seam.ply", 0, false, false, true);
+assert(seamWelded.ok, seamWelded.error || "seam welded repair failed");
+const seamWeldedReport = JSON.parse(seamWelded.reportJson);
+const seamWeld = seamWeldedReport.repairs.weld_duplicate_points;
+assert(seamWeld.status === "applied", JSON.stringify(seamWeld));
+assert(seamWeld.vertices_merged === 2, `seam vertices_merged ${seamWeld.vertices_merged}`);
+assert(seamWeld.faces_removed === 0, `seam weld faces_removed ${seamWeld.faces_removed}`);
+assert(seamWeldedReport.vertices === 4, `seam welded vertices ${seamWeldedReport.vertices}`);
+assert(seamWeldedReport.components === 1, `seam welded components ${seamWeldedReport.components}`);
+assert(seamWeldedReport.faces === 2, `seam welded faces ${seamWeldedReport.faces}`);
+const seamFlags = addedFlags(seamWelded.ply);
+assert(seamFlags.length === 2 && seamFlags.every((flag) => flag === 0), "seam weld marked faces added");
+
 const triangle = repair(triangleStl(), "triangle.stl", 32);
 assert(triangle.ok, triangle.error || "triangle repair failed");
 const triangleReport = JSON.parse(triangle.reportJson);
@@ -171,6 +283,12 @@ assert(triangleReport.boundary_loops === 0, `triangle loops ${triangleReport.bou
 assert(triangleReport.repairs.fill_small_holes.holes_filled === 1, "triangle hole was not filled");
 const triangleFlags = addedFlags(triangle.ply);
 assert(triangleFlags.length === 2 && triangleFlags[0] === 0 && triangleFlags[1] === 1, "triangle added flags");
+
+// Truncated inputs must be rejected, not repaired as a smaller mesh.
+const truncatedPly = repair(before.subarray(0, before.length - 10), "before.ply", 8);
+assert(truncatedPly.ok === false && truncatedPly.error, "truncated PLY was accepted");
+const truncatedStl = repair(triangleStl().subarray(0, 100), "triangle.stl", 32);
+assert(truncatedStl.ok === false && truncatedStl.error, "truncated STL was accepted");
 
 const garbage = repair(new Uint8Array([1, 2, 3, 4]), "bad.stl", 32);
 assert(garbage.ok === false && typeof garbage.error === "string" && garbage.error.length > 0, "bad STL was accepted");

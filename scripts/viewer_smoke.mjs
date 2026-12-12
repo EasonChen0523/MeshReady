@@ -18,7 +18,7 @@ function assert(condition, message) {
     }
 }
 
-const { MAX_MESH_BYTES } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
+const { MAX_MESH_BYTES, parseMesh, boundaryEdges } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
 assert(MAX_MESH_BYTES === 100 * 1024 * 1024, `MAX_MESH_BYTES is ${MAX_MESH_BYTES}`);
 
 const indexHtml = readFileSync(path.join(viewer, "index.html"), "utf-8");
@@ -29,6 +29,9 @@ assert(indexHtml.includes('"three/addons/": "./vendor/"'), "import map does not 
 assert(indexHtml.includes('http-equiv="Content-Security-Policy"'), "index.html has no CSP");
 assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self");
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
+assert(indexHtml.includes('id="fix-non-manifold"'), "index.html has no fix-non-manifold checkbox");
+assert(indexHtml.includes('id="weld-duplicates"'), "index.html has no weld-duplicates checkbox");
+assert(indexHtml.includes("Repair module loads on first Repair."), "index.html does not note lazy repair loading");
 
 const mainJs = readFileSync(path.join(viewer, "js/main.js"), "utf-8");
 assert(mainJs.includes("parse-worker.js"), "main.js does not use the parse worker");
@@ -36,9 +39,14 @@ assert(mainJs.includes("terminateRepairWorker"), "main.js has no repair cancel p
 assert(mainJs.includes("MAX_MESH_BYTES"), "main.js does not check the size limit");
 assert(!mainJs.includes("parseMesh(buffer"), "main.js still parses on the main thread");
 assert(!mainJs.includes("boundaryEdges(parsed"), "main.js still computes boundary edges on the main thread");
+assert(mainJs.includes("fixNonManifold"), "main.js does not pass fixNonManifold");
+assert(mainJs.includes("weldDuplicates"), "main.js does not pass weldDuplicates");
+assert(!mainJs.includes("probeRepair"), "main.js still probes/loads repair on page load");
+assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty flag");
 
 const repairWorkerJs = readFileSync(path.join(viewer, "js/repair-worker.js"), "utf-8");
 assert(repairWorkerJs.includes("MAX_MESH_BYTES"), "repair worker does not check the size limit");
+assert(repairWorkerJs.includes("Boolean(message.fixNonManifold)"), "repair worker does not pass fixNonManifold");
 
 for (const vendored of ["vendor/three.module.js", "vendor/controls/OrbitControls.js"]) {
     const file = path.join(viewer, vendored);
@@ -73,6 +81,35 @@ assert(mesh.positions.length / 3 === 42, `demo vertices ${mesh.positions.length 
 assert(mesh.indices.length / 3 === 57, `demo faces ${mesh.indices.length / 3}`);
 assert(mesh.boundaryCount === 29, `demo boundary edges ${mesh.boundaryCount}`);
 assert(mesh.formatLabel === "PLY ASCII", `demo format ${mesh.formatLabel}`);
+
+// Duplicate x/y/z vertex properties and trailing extra data are rejected
+// instead of silently overwriting / being ignored.
+function expectParseError(bytes, filename, pattern, label) {
+    try {
+        parseMesh(bytes, filename);
+    } catch (error) {
+        assert(pattern.test(error.message), `${label}: ${error.message}`);
+        return;
+    }
+    throw new Error(`${label} was accepted`);
+}
+const duplicateXPly = new TextEncoder().encode([
+    "ply", "format ascii 1.0", "element vertex 1",
+    "property float x", "property float x", "property float y", "property float z",
+    "element face 0", "property list uchar int vertex_indices", "end_header",
+    "0 9 0 0", "",
+].join("\n"));
+expectParseError(duplicateXPly, "dup.ply", /duplicate vertex property 'x'/, "duplicate x PLY");
+const trailingPly = new TextEncoder().encode(`${new TextDecoder().decode(before)}999\n`);
+expectParseError(trailingPly, "before.ply", /extra data/, "trailing-token PLY");
+
+// Boundary edges use a numeric key; a 3-face fan sharing one edge has
+// exactly the 6 outer edges on the boundary.
+const fanBoundary = boundaryEdges(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1]),
+    new Uint32Array([0, 1, 2, 1, 0, 3, 0, 1, 4]),
+);
+assert(fanBoundary.count === 6, `fan boundary edges ${fanBoundary.count}`);
 
 console.log("viewer smoke ok");
 console.log(`demo vertices=42 faces=57 boundary_edges=${mesh.boundaryCount} limit_bytes=${MAX_MESH_BYTES}`);

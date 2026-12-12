@@ -22,6 +22,10 @@ A loop is also skipped when it is longer than the threshold, or when it touches 
 - `boundary is the outer boundary of an open surface`
 - `could not insert patch`
 
+## `largest_boundary_preserved`
+
+The report field `largest_boundary_preserved` (CLI output and JSON) means the largest loop is still present in the mesh after repair. Despite the name, it does not necessarily mean the loop was deliberately preserved as the outer boundary: it is also true when the largest loop was skipped for exceeding `max_boundary_edges`, or skipped for another reason such as touching non-manifold geometry. It is false when the mesh had no boundary loops at all, and when the largest loop itself was filled (a lone in-threshold loop). Read it as "largest boundary remaining"; the name is kept for compatibility. The `skipped` list gives the actual reason each unfilled loop was left alone.
+
 ## Limits
 
 `max_boundary_edges` is at most 512. The CLI, the viewer, and the WebAssembly entry point all reject larger values, and the triangulation itself refuses loops longer than 512 edges, so no caller can make the O(n^3) dynamic program run on an unbounded n. A loop longer than 512 edges is skipped as `boundary too long to triangulate`, even when the requested threshold is larger.

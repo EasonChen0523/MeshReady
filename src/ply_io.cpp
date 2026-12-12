@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -207,49 +208,20 @@ Header parse_header(const std::vector<unsigned char>& data) {
     return header;
 }
 
-const Element& require_vertex_and_face(const Header& header, const Element*& face_out) {
+// Validated view of a header: the vertex and face elements (in whichever
+// order the file declares them), the face list that holds the indices, the
+// optional `added` flag property, and whether x/y/z are all double. Any
+// other element is skippable only if all its properties are fixed-size
+// scalars; validate_header() rejects one with a list property by name.
+struct PlyLayout {
     const Element* vertex = nullptr;
     const Element* face = nullptr;
-    for (const Element& element : header.elements) {
-        if (element.name == "vertex") {
-            if (vertex != nullptr) {
-                ply_error("duplicate vertex element");
-            }
-            if (face != nullptr) {
-                ply_error("vertex element must come before face");
-            }
-            vertex = &element;
-        } else if (element.name == "face") {
-            if (face != nullptr) {
-                ply_error("duplicate face element");
-            }
-            face = &element;
-        } else {
-            ply_error("unsupported element '" + element.name + "'");
-        }
-    }
-    if (vertex == nullptr || face == nullptr) {
-        ply_error("file must contain vertex and face elements");
-    }
-    for (const Property& property : vertex->properties) {
-        if (property.list) {
-            ply_error("list properties on vertices are not supported");
-        }
-    }
-    bool has_x = false;
-    bool has_y = false;
-    bool has_z = false;
-    for (const Property& property : vertex->properties) {
-        has_x = has_x || property.name == "x";
-        has_y = has_y || property.name == "y";
-        has_z = has_z || property.name == "z";
-    }
-    if (!has_x || !has_y || !has_z) {
-        ply_error("vertex element must have x, y, and z properties");
-    }
-    face_out = face;
-    return *vertex;
-}
+    int index_property = -1;
+    int added_property = -1;
+    bool double_precision_input = false;
+};
+
+PlyLayout validate_header(const Header& header);
 
 int vertex_index_property(const Element& face) {
     int named = -1;
@@ -285,6 +257,61 @@ int face_added_property_index(const Element& face) {
         }
     }
     return -1;
+}
+
+PlyLayout validate_header(const Header& header) {
+    PlyLayout layout;
+    for (const Element& element : header.elements) {
+        if (element.name == "vertex") {
+            if (layout.vertex != nullptr) {
+                ply_error("duplicate vertex element");
+            }
+            layout.vertex = &element;
+        } else if (element.name == "face") {
+            if (layout.face != nullptr) {
+                ply_error("duplicate face element");
+            }
+            layout.face = &element;
+        } else {
+            for (const Property& property : element.properties) {
+                if (property.list) {
+                    ply_error("unsupported element '" + element.name + "' with list property '" +
+                              property.name + "' cannot be skipped");
+                }
+            }
+        }
+    }
+    if (layout.vertex == nullptr || layout.face == nullptr) {
+        ply_error("file must contain vertex and face elements");
+    }
+    for (const Property& property : layout.vertex->properties) {
+        if (property.list) {
+            ply_error("list properties on vertices are not supported");
+        }
+    }
+    const char* const axes[3] = {"x", "y", "z"};
+    bool all_double = true;
+    for (const char* axis : axes) {
+        int seen = 0;
+        for (const Property& property : layout.vertex->properties) {
+            if (property.name == axis) {
+                ++seen;
+                if (property.value_kind != ScalarKind::Double) {
+                    all_double = false;
+                }
+            }
+        }
+        if (seen == 0) {
+            ply_error("vertex element must have x, y, and z properties");
+        }
+        if (seen > 1) {
+            ply_error(std::string("duplicate vertex property '") + axis + "'");
+        }
+    }
+    layout.double_precision_input = all_double;
+    layout.index_property = vertex_index_property(*layout.face);
+    layout.added_property = face_added_property_index(*layout.face);
+    return layout;
 }
 
 void store_added_flag(std::vector<unsigned char>& flags, std::int64_t value, int face_index) {
@@ -330,17 +357,23 @@ std::size_t min_record_bytes(const Element& element, int index_property, bool as
     return bytes;
 }
 
-void check_counts_fit(const Element& vertex, const Element& face, int index_property,
-                      std::size_t remaining, bool ascii) {
-    const std::size_t vertex_min = min_record_bytes(vertex, -1, ascii);
-    if (vertex_min > 0 && vertex.count > 0 &&
-        static_cast<unsigned long long>(vertex.count) > remaining / vertex_min) {
-        ply_error("vertex count is too large for the file size");
-    }
-    const std::size_t face_min = min_record_bytes(face, index_property, ascii);
-    if (face_min > 0 && face.count > 0 &&
-        static_cast<unsigned long long>(face.count) > remaining / face_min) {
-        ply_error("face count is too large for the file size");
+void check_counts_fit(const Header& header, const PlyLayout& layout, std::size_t remaining,
+                      bool ascii) {
+    for (const Element& element : header.elements) {
+        const int index_property = &element == layout.face ? layout.index_property : -1;
+        const std::size_t record_min = min_record_bytes(element, index_property, ascii);
+        if (record_min == 0 || element.count == 0) {
+            continue;
+        }
+        if (static_cast<unsigned long long>(element.count) > remaining / record_min) {
+            if (&element == layout.vertex) {
+                ply_error("vertex count is too large for the file size");
+            }
+            if (&element == layout.face) {
+                ply_error("face count is too large for the file size");
+            }
+            ply_error("element '" + element.name + "' count is too large for the file size");
+        }
     }
 }
 
@@ -392,22 +425,7 @@ void check_face_index(long long index, int vertex_count, int face_index) {
     }
 }
 
-ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned char>& data) {
-    const Element* face = nullptr;
-    const Element& vertex = require_vertex_and_face(header, face);
-    const int index_property = vertex_index_property(*face);
-    const int added_property = face_added_property_index(*face);
-    check_counts_fit(vertex, *face, index_property, data.size() - header.data_offset, true);
-    std::vector<unsigned char> added_flags;
-    if (added_property >= 0) {
-        added_flags.reserve(static_cast<std::size_t>(face->count));
-    }
-    std::string body(reinterpret_cast<const char*>(data.data() + header.data_offset),
-                     data.size() - header.data_offset);
-    std::istringstream in(body);
-
-    ImportedSoup imported;
-    imported.format = MeshFormat::PlyAscii;
+void read_ascii_vertices(std::istream& in, const Element& vertex, ImportedSoup& imported) {
     imported.soup.vertices.reserve(static_cast<std::size_t>(vertex.count));
     for (int index = 0; index < vertex.count; ++index) {
         Vec3 position;
@@ -434,16 +452,20 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
         }
         imported.soup.vertices.push_back(position);
     }
+}
 
-    imported.soup.faces.reserve(static_cast<std::size_t>(face->count));
-    for (int face_index = 0; face_index < face->count; ++face_index) {
+void read_ascii_faces(std::istream& in, const PlyLayout& layout, ImportedSoup& imported,
+                      std::vector<unsigned char>& added_flags) {
+    const Element& face = *layout.face;
+    imported.soup.faces.reserve(static_cast<std::size_t>(face.count));
+    for (int face_index = 0; face_index < face.count; ++face_index) {
         std::array<int, 3> triangle{{0, 0, 0}};
-        for (int property_index = 0; property_index < static_cast<int>(face->properties.size());
+        for (int property_index = 0; property_index < static_cast<int>(face.properties.size());
              ++property_index) {
-            const Property& property = face->properties[static_cast<std::size_t>(property_index)];
+            const Property& property = face.properties[static_cast<std::size_t>(property_index)];
             const std::string what = "face " + std::to_string(face_index);
             if (!property.list) {
-                if (property_index == added_property) {
+                if (property_index == layout.added_property) {
                     const long long value = read_ascii_int(in, what + " added");
                     store_added_flag(added_flags, value, face_index);
                 } else {
@@ -455,7 +477,7 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
             if (count < 0 || count > 1000000) {
                 ply_error("face vertex list is too long");
             }
-            if (property_index == index_property) {
+            if (property_index == layout.index_property) {
                 if (count != 3) {
                     ply_error("only triangle faces are supported (face " +
                               std::to_string(face_index) + " has " + std::to_string(count) +
@@ -463,7 +485,7 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
                 }
                 for (int corner = 0; corner < 3; ++corner) {
                     const long long index = read_ascii_int(in, what);
-                    check_face_index(index, vertex.count, face_index);
+                    check_face_index(index, layout.vertex->count, face_index);
                     triangle[static_cast<std::size_t>(corner)] = static_cast<int>(index);
                 }
             } else {
@@ -474,7 +496,52 @@ ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned ch
         }
         imported.soup.faces.push_back(triangle);
     }
-    attach_added_flags(imported.soup, added_property, added_flags);
+}
+
+// Skip an unknown element whose properties are all fixed-size scalars
+// (validate_header rejected any with a list property): one token per
+// property per record.
+void skip_ascii_element(std::istream& in, const Element& element) {
+    if (element.properties.empty()) {
+        return;  // records occupy no tokens
+    }
+    for (int index = 0; index < element.count; ++index) {
+        for (std::size_t property = 0; property < element.properties.size(); ++property) {
+            (void)read_token(in, "element '" + element.name + "'");
+        }
+    }
+}
+
+ImportedSoup read_ascii_body(const Header& header, const std::vector<unsigned char>& data) {
+    const PlyLayout layout = validate_header(header);
+    check_counts_fit(header, layout, data.size() - header.data_offset, true);
+    std::vector<unsigned char> added_flags;
+    if (layout.added_property >= 0) {
+        added_flags.reserve(static_cast<std::size_t>(layout.face->count));
+    }
+    std::string body(reinterpret_cast<const char*>(data.data() + header.data_offset),
+                     data.size() - header.data_offset);
+    std::istringstream in(body);
+
+    ImportedSoup imported;
+    imported.format = MeshFormat::PlyAscii;
+    imported.double_precision_input = layout.double_precision_input;
+    // Elements are read in header order, so face may precede vertex; face
+    // indices are checked against the declared vertex count.
+    for (const Element& element : header.elements) {
+        if (&element == layout.vertex) {
+            read_ascii_vertices(in, element, imported);
+        } else if (&element == layout.face) {
+            read_ascii_faces(in, layout, imported, added_flags);
+        } else {
+            skip_ascii_element(in, element);
+        }
+    }
+    std::string extra;
+    if (in >> extra) {
+        ply_error("trailing extra tokens after ASCII PLY body");
+    }
+    attach_added_flags(imported.soup, layout.added_property, added_flags);
     return imported;
 }
 
@@ -492,20 +559,40 @@ public:
         return pointer;
     }
 
+    void skip(std::uint64_t count) {
+        if (position_ > data_.size() || count > data_.size() - position_) {
+            ply_error("binary file is truncated");
+        }
+        position_ += static_cast<std::size_t>(count);
+    }
+
+    bool at_end() const { return position_ == data_.size(); }
+
 private:
     const std::vector<unsigned char>& data_;
     std::size_t position_;
 };
 
 std::int64_t read_le_int(const unsigned char* bytes, int width, bool is_signed) {
+    if (width <= 0 || width > 8) {
+        ply_error("invalid integer width " + std::to_string(width));
+    }
     std::uint64_t bits = 0;
     for (int index = 0; index < width; ++index) {
         bits |= static_cast<std::uint64_t>(bytes[index]) << (8 * index);
     }
+    if (width == 8) {
+        // No sign extension needed; reinterpret the bits. An unsigned value
+        // above INT64_MAX wraps negative, which callers reject as a negative
+        // count/index/flag.
+        std::int64_t value = 0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
     if (!is_signed) {
         return static_cast<std::int64_t>(bits);
     }
-    const int bit_count = width * 8;
+    const int bit_count = width * 8;  // < 64 here, so the shifts are safe
     const std::uint64_t sign = 1ULL << (bit_count - 1);
     if ((bits & sign) != 0) {
         bits |= ~((1ULL << bit_count) - 1ULL);
@@ -524,20 +611,7 @@ double read_binary_scalar(Cursor& cursor, const Property& property) {
     return static_cast<double>(read_le_int(bytes, property.value_width, property.value_signed));
 }
 
-ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned char>& data) {
-    const Element* face = nullptr;
-    const Element& vertex = require_vertex_and_face(header, face);
-    const int index_property = vertex_index_property(*face);
-    const int added_property = face_added_property_index(*face);
-    check_counts_fit(vertex, *face, index_property, data.size() - header.data_offset, false);
-    std::vector<unsigned char> added_flags;
-    if (added_property >= 0) {
-        added_flags.reserve(static_cast<std::size_t>(face->count));
-    }
-    Cursor cursor(data, header.data_offset);
-
-    ImportedSoup imported;
-    imported.format = MeshFormat::PlyBinaryLittleEndian;
+void read_binary_vertices(Cursor& cursor, const Element& vertex, ImportedSoup& imported) {
     imported.soup.vertices.reserve(static_cast<std::size_t>(vertex.count));
     for (int index = 0; index < vertex.count; ++index) {
         Vec3 position;
@@ -560,25 +634,29 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
         if (!got_x || !got_y || !got_z) {
             ply_error("vertex is missing x, y, or z");
         }
-        if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+            !std::isfinite(position.z)) {
             ply_error("non-finite vertex coordinate");
         }
         imported.soup.vertices.push_back(position);
     }
+}
 
-    const Property& index_list = face->properties[static_cast<std::size_t>(index_property)];
+void read_binary_faces(Cursor& cursor, const PlyLayout& layout, ImportedSoup& imported,
+                       std::vector<unsigned char>& added_flags) {
+    const Element& face = *layout.face;
+    const Property& index_list = face.properties[static_cast<std::size_t>(layout.index_property)];
     if (index_list.value_kind != ScalarKind::Int) {
         ply_error("face vertex indices must be an integer type");
     }
-
-    imported.soup.faces.reserve(static_cast<std::size_t>(face->count));
-    for (int face_index = 0; face_index < face->count; ++face_index) {
+    imported.soup.faces.reserve(static_cast<std::size_t>(face.count));
+    for (int face_index = 0; face_index < face.count; ++face_index) {
         std::array<int, 3> triangle{{0, 0, 0}};
-        for (int property_index = 0; property_index < static_cast<int>(face->properties.size());
+        for (int property_index = 0; property_index < static_cast<int>(face.properties.size());
              ++property_index) {
-            const Property& property = face->properties[static_cast<std::size_t>(property_index)];
+            const Property& property = face.properties[static_cast<std::size_t>(property_index)];
             if (!property.list) {
-                if (property_index == added_property) {
+                if (property_index == layout.added_property) {
                     const unsigned char* bytes =
                         cursor.take(static_cast<std::size_t>(property.value_width));
                     const std::int64_t value =
@@ -596,7 +674,7 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
             if (count < 0 || count > 1000000) {
                 ply_error("face vertex list is too long");
             }
-            if (property_index == index_property) {
+            if (property_index == layout.index_property) {
                 if (count != 3) {
                     ply_error("only triangle faces are supported (face " +
                               std::to_string(face_index) + " has " + std::to_string(count) +
@@ -607,18 +685,57 @@ ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned c
                         cursor.take(static_cast<std::size_t>(property.value_width));
                     const std::int64_t index =
                         read_le_int(bytes, property.value_width, property.value_signed);
-                    check_face_index(index, vertex.count, face_index);
+                    check_face_index(index, layout.vertex->count, face_index);
                     triangle[static_cast<std::size_t>(corner)] = static_cast<int>(index);
                 }
             } else {
-                for (std::int64_t skip = 0; skip < count; ++skip) {
-                    (void)cursor.take(static_cast<std::size_t>(property.value_width));
-                }
+                cursor.skip(static_cast<std::uint64_t>(count) *
+                            static_cast<std::uint64_t>(property.value_width));
             }
         }
         imported.soup.faces.push_back(triangle);
     }
-    attach_added_flags(imported.soup, added_property, added_flags);
+}
+
+// Skip an unknown element whose properties are all fixed-size scalars
+// (validate_header rejected any with a list property).
+void skip_binary_element(Cursor& cursor, const Element& element) {
+    std::uint64_t record_bytes = 0;
+    for (const Property& property : element.properties) {
+        record_bytes += static_cast<std::uint64_t>(property.value_width);
+    }
+    cursor.skip(record_bytes * static_cast<std::uint64_t>(element.count));
+}
+
+ImportedSoup read_binary_body(const Header& header, const std::vector<unsigned char>& data) {
+    const PlyLayout layout = validate_header(header);
+    check_counts_fit(header, layout, data.size() - header.data_offset, false);
+    std::vector<unsigned char> added_flags;
+    if (layout.added_property >= 0) {
+        added_flags.reserve(static_cast<std::size_t>(layout.face->count));
+    }
+    Cursor cursor(data, header.data_offset);
+
+    ImportedSoup imported;
+    imported.double_precision_input = layout.double_precision_input;
+    imported.format = layout.double_precision_input
+                          ? MeshFormat::PlyBinaryLittleEndianDouble
+                          : MeshFormat::PlyBinaryLittleEndian;
+    // Elements are read in header order, so face may precede vertex; face
+    // indices are checked against the declared vertex count.
+    for (const Element& element : header.elements) {
+        if (&element == layout.vertex) {
+            read_binary_vertices(cursor, element, imported);
+        } else if (&element == layout.face) {
+            read_binary_faces(cursor, layout, imported, added_flags);
+        } else {
+            skip_binary_element(cursor, element);
+        }
+    }
+    if (!cursor.at_end()) {
+        ply_error("trailing extra bytes after binary PLY body");
+    }
+    attach_added_flags(imported.soup, layout.added_property, added_flags);
     return imported;
 }
 
@@ -638,16 +755,17 @@ ImportedSoup read_ply_bytes(const std::vector<unsigned char>& data, const std::s
 namespace {
 
 void check_ply_soup(const TriangleSoup& soup) {
-    validate_soup_indices(soup);
+    validate_soup(soup);
     if (!soup.face_added.empty() && soup.face_added.size() != soup.faces.size()) {
         throw std::runtime_error("PLY: face added flags do not match the face count");
     }
 }
 
-}  // namespace
+void write_binary_faces(std::ostream& out, const TriangleSoup& soup, bool mark_added);
 
-void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
-    check_ply_soup(soup);
+// Writes without validating; callers validate once via check_ply_soup().
+void write_ply_stream_unchecked(std::ostream& out, const TriangleSoup& soup, bool ascii,
+                                bool double_precision) {
     // Empty face_added means "omit the property", which keeps the default PLY
     // bytes the same. A non-empty vector is the per-face uchar flag.
     const bool mark_added = !soup.face_added.empty();
@@ -658,7 +776,7 @@ void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
         out << "comment face property added is 1 for faces appended by repair\n";
     }
     out << "element vertex " << soup.vertices.size() << "\n";
-    if (ascii) {
+    if (ascii || double_precision) {
         out << "property double x\n";
         out << "property double y\n";
         out << "property double z\n";
@@ -686,28 +804,54 @@ void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii) {
             }
             out << '\n';
         }
+    } else if (double_precision) {
+        for (const Vec3& vertex : soup.vertices) {
+            byteio::write_f64_le(out, vertex.x);
+            byteio::write_f64_le(out, vertex.y);
+            byteio::write_f64_le(out, vertex.z);
+        }
+        write_binary_faces(out, soup, mark_added);
     } else {
         for (const Vec3& vertex : soup.vertices) {
             byteio::write_f32_le(out, static_cast<float>(vertex.x));
             byteio::write_f32_le(out, static_cast<float>(vertex.y));
             byteio::write_f32_le(out, static_cast<float>(vertex.z));
         }
-        for (std::size_t face_index = 0; face_index < soup.faces.size(); ++face_index) {
-            const std::array<int, 3>& face = soup.faces[face_index];
-            const unsigned char count = 3;
-            out.write(reinterpret_cast<const char*>(&count), 1);
-            byteio::write_i32_le(out, face[0]);
-            byteio::write_i32_le(out, face[1]);
-            byteio::write_i32_le(out, face[2]);
-            if (mark_added) {
-                const unsigned char flag = soup.face_added[face_index];
-                out.write(reinterpret_cast<const char*>(&flag), 1);
-            }
+        write_binary_faces(out, soup, mark_added);
+    }
+}
+
+void write_binary_faces(std::ostream& out, const TriangleSoup& soup, bool mark_added) {
+    for (std::size_t face_index = 0; face_index < soup.faces.size(); ++face_index) {
+        const std::array<int, 3>& face = soup.faces[face_index];
+        const unsigned char count = 3;
+        out.write(reinterpret_cast<const char*>(&count), 1);
+        byteio::write_i32_le(out, face[0]);
+        byteio::write_i32_le(out, face[1]);
+        byteio::write_i32_le(out, face[2]);
+        if (mark_added) {
+            const unsigned char flag = soup.face_added[face_index];
+            out.write(reinterpret_cast<const char*>(&flag), 1);
         }
     }
 }
 
-void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii) {
+}  // namespace
+
+void write_ply_stream(std::ostream& out, const TriangleSoup& soup, bool ascii,
+                      bool double_precision) {
+    if (ascii && double_precision) {
+        throw std::runtime_error("--double is only supported for binary PLY output");
+    }
+    check_ply_soup(soup);
+    write_ply_stream_unchecked(out, soup, ascii, double_precision);
+}
+
+void write_ply_file(const std::string& path, const TriangleSoup& soup, bool ascii,
+                    bool double_precision) {
+    if (ascii && double_precision) {
+        throw std::runtime_error("--double is only supported for binary PLY output");
+    }
     // Reject a bad mesh before creating the file.
     check_ply_soup(soup);
     // Write to a temp file in the same directory and rename it over the
@@ -719,7 +863,7 @@ void write_ply_file(const std::string& path, const TriangleSoup& soup, bool asci
         if (!out) {
             throw std::runtime_error("failed to open " + path + " for writing");
         }
-        write_ply_stream(out, soup, ascii);
+        write_ply_stream_unchecked(out, soup, ascii, double_precision);  // validated above
         out.flush();
         byteio::check_stream(out, path);
         out.close();
