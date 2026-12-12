@@ -24,7 +24,14 @@ struct RepairReport {
     int holes_skipped = 0;
     int faces_added = 0;
     int vertices_added = 0;
-    // True when a largest loop was present and left in the mesh.
+    // True when the largest boundary loop is still present in the mesh
+    // after repair. Despite the name, this does not necessarily mean the
+    // loop was deliberately preserved: it is also true when the largest
+    // loop was skipped for exceeding max_boundary_edges (or for another
+    // skip reason). It is false when there were no boundary loops, and
+    // when the largest loop itself was filled. The field keeps its
+    // historical name for compatibility; read it as "largest boundary
+    // remaining".
     bool largest_boundary_preserved = false;
     std::vector<SkippedBoundary> skipped;
 

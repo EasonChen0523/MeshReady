@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+#ifndef MESHREADY_VERSION
+#define MESHREADY_VERSION "0.1.0"
+#endif
+
 namespace {
 
 void print_usage(std::ostream& out) {
@@ -19,7 +23,9 @@ void print_usage(std::ostream& out) {
            "            [--keep-largest] [--fix-non-manifold]\n"
            "            [--fill-holes <max_boundary_edges>]\n"
            "            [--mark-added] [--report <report.json>] [--ascii]\n"
+           "            [--double]\n"
            "  meshready -h\n"
+           "  meshready --version\n"
            "\n"
            "Reads an STL or PLY triangle mesh, repairs it, prints topology stats\n"
            "for the mesh that is written, and writes that mesh. Repairs run in\n"
@@ -76,22 +82,45 @@ void print_usage(std::ostream& out) {
            "                                   same directory is renamed over the\n"
            "                                   destination, so a failure leaves the\n"
            "                                   old file untouched.\n"
-           "  --ascii                          Write ASCII STL or ASCII PLY\n"
-           "                                   (binary is the default; binary\n"
+           "  --ascii                          Write ASCII STL or ASCII PLY.\n"
+           "                                   Binary is the default, and binary\n"
            "                                   output stores coordinates as\n"
-           "                                   float32, ASCII keeps full double\n"
-           "                                   precision)\n"
+           "                                   float32, so writing a double-\n"
+           "                                   precision input to binary output\n"
+           "                                   downcasts coordinates from double\n"
+           "                                   to float32 (the tool warns on\n"
+           "                                   stderr when that happens). ASCII\n"
+           "                                   keeps full double precision.\n"
+           "  --double                         Write binary PLY with double\n"
+           "                                   (float64) vertex coordinates\n"
+           "                                   instead of the default float32.\n"
+           "                                   Binary PLY output only: combining\n"
+           "                                   --double with --ascii or with an\n"
+           "                                   .stl output is an error. Use it to\n"
+           "                                   keep full precision from a double-\n"
+           "                                   precision PLY input without going\n"
+           "                                   to ASCII.\n"
+           "  --version                        Print the version and exit\n"
            "  -h, --help                       Show this help\n"
            "\n"
            "The output format follows the output extension. STL vertices that share\n"
            "an exact position are welded. PLY vertex indices are kept as stored.\n"
-           "Binary output stores coordinates as float32. Re-running the tool on\n"
-           "its own output therefore loses precision unless --ascii is used.\n";
+           "Binary output stores coordinates as float32 unless --double is used\n"
+           "for binary PLY. Re-running the tool on its own binary output therefore\n"
+           "loses precision from a double-precision input unless --ascii or\n"
+           "--double (PLY only) is used; the tool warns on stderr when a double-\n"
+           "precision input is written to float32 binary output. A value that\n"
+           "starts with '-' is treated as a missing value, so a path that starts\n"
+           "with a dash must be written with a leading ./ (for example ./-in.stl).\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t& index,
                           const std::string& flag) {
-    if (index + 1 >= args.size()) {
+    if (index + 1 >= args.size() || (!args[index + 1].empty() && args[index + 1][0] == '-')) {
+        // A following token that starts with '-' is another option, not a
+        // value, so "-o --ascii" reports the missing output path instead of
+        // treating "--ascii" as a path. Paths that really start with a dash
+        // must be written with a leading ./ (for example ./-in.stl).
         throw std::runtime_error("missing value for " + flag);
     }
     ++index;
@@ -163,6 +192,7 @@ int run(int argc, char** argv) {
     std::string output;
     std::string report_path;
     bool ascii = false;
+    bool double_precision = false;
     bool fill_holes = false;
     bool mark_added = false;
     bool remove_small = false;
@@ -177,11 +207,17 @@ int run(int argc, char** argv) {
     bool saw_remove = false;
     bool saw_keep_largest = false;
     bool saw_fix = false;
+    bool saw_ascii = false;
+    bool saw_double = false;
 
     for (std::size_t index = 0; index < args.size(); ++index) {
         const std::string& arg = args[index];
         if (arg == "-h" || arg == "--help") {
             print_usage(std::cout);
+            return 0;
+        }
+        if (arg == "--version") {
+            std::cout << "meshready " << MESHREADY_VERSION << "\n";
             return 0;
         }
         if (arg == "-o" || arg == "--output") {
@@ -201,7 +237,19 @@ int run(int argc, char** argv) {
             continue;
         }
         if (arg == "--ascii") {
+            if (saw_ascii) {
+                throw std::runtime_error("ascii given more than once");
+            }
             ascii = true;
+            saw_ascii = true;
+            continue;
+        }
+        if (arg == "--double") {
+            if (saw_double) {
+                throw std::runtime_error("double given more than once");
+            }
+            double_precision = true;
+            saw_double = true;
             continue;
         }
         if (arg == "--mark-added") {
@@ -268,7 +316,8 @@ int run(int argc, char** argv) {
     // Validate every output before reading or repairing anything: a bad
     // output or report path must fail before any file is touched, and the
     // input must never be overwritten by its own output or report.
-    const meshready::MeshFormat output_format = meshready::format_from_path(output, ascii);
+    const meshready::MeshFormat output_format =
+        meshready::format_from_path(output, ascii, double_precision);
     if (same_path(input, output)) {
         throw std::runtime_error("output path must differ from the input path: " + output);
     }
@@ -283,6 +332,14 @@ int run(int argc, char** argv) {
         check_writable_destination(report_path, "report");
     }
     const meshready::LoadedMesh loaded = meshready::load_mesh(input);
+    if (loaded.double_precision_input &&
+        (output_format == meshready::MeshFormat::StlBinary ||
+         output_format == meshready::MeshFormat::PlyBinaryLittleEndian)) {
+        std::cerr << "meshready: warning: input coordinates are double precision but "
+                     "binary output stores float32, so coordinates will be downcast "
+                     "double->float32; use --double (binary PLY only) or --ascii to "
+                     "keep full precision\n";
+    }
     meshready::HalfedgeMesh mesh = loaded.mesh;
     // Repairs run in order: remove small components, fix non-manifold
     // edges, fill small holes. Removal deletes faces and rebuilds the mesh,

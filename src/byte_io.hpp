@@ -117,6 +117,20 @@ inline void write_f32_le(std::ostream& out, float value) {
     out.write(reinterpret_cast<const char*>(bytes), 4);
 }
 
+inline void write_f64_le(std::ostream& out, double value) {
+    unsigned char host[8];
+    std::memcpy(host, &value, 8);
+    unsigned char bytes[8];
+    if (host_little_endian()) {
+        std::memcpy(bytes, host, 8);
+    } else {
+        for (int i = 0; i < 8; ++i) {
+            bytes[i] = host[7 - i];
+        }
+    }
+    out.write(reinterpret_cast<const char*>(bytes), 8);
+}
+
 inline void check_stream(const std::ostream& out, const std::string& path) {
     if (!out) {
         throw std::runtime_error("failed to write " + path);

@@ -10,11 +10,17 @@ namespace meshready {
 struct ImportedSoup {
     TriangleSoup soup;
     MeshFormat format = MeshFormat::StlAscii;
+    // True when the input was a PLY whose vertex x/y/z properties are all
+    // double (ASCII or binary), so writing binary float32 output would
+    // silently lose coordinate precision. Always false for STL input.
+    bool double_precision_input = false;
 };
 
 struct LoadedMesh {
     HalfedgeMesh mesh;
     MeshFormat format = MeshFormat::StlAscii;
+    // Same meaning as ImportedSoup::double_precision_input.
+    bool double_precision_input = false;
 };
 
 const char* to_string(MeshFormat format);
@@ -22,15 +28,19 @@ bool is_stl(MeshFormat format);
 
 // Format family comes from the .stl or .ply extension. ascii selects the text
 // encoding; otherwise the file is binary STL or binary little-endian PLY.
-// Throws std::runtime_error if the extension is not .stl or .ply.
-MeshFormat format_from_path(const std::string& path, bool ascii);
+// double_precision selects double (float64) PLY vertex coordinates and is
+// only supported for binary PLY output: combining it with ascii or with a
+// .stl path throws std::runtime_error. Throws std::runtime_error if the
+// extension is not .stl or .ply.
+MeshFormat format_from_path(const std::string& path, bool ascii, bool double_precision = false);
 
 // Read a triangle soup. STL corners are not welded; each triangle contributes
 // three vertices. PLY indices are the indices stored in the file.
 // Throws std::runtime_error on I/O and format errors.
 ImportedSoup read_mesh(const std::string& path);
 
-// Throws std::runtime_error on I/O errors, unsupported faces, or bad indices.
+// Throws std::runtime_error on I/O errors, unsupported faces, bad indices,
+// non-finite vertex coordinates, or a face with a repeated vertex index.
 // A non-empty TriangleSoup::face_added on PLY output writes `property uchar
 // added` (one byte per face). The vector must be empty or the same length as
 // faces. STL output ignores face_added, so an STL file is unchanged by it.

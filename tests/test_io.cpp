@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -218,7 +219,8 @@ void test_ply_details() {
     const fs::path binary_path = kDir / "double_binary.ply";
     write_bytes(binary_path, binary);
     const meshready::ImportedSoup doubles = meshready::read_mesh(binary_path.string());
-    EXPECT(doubles.format == MeshFormat::PlyBinaryLittleEndian);
+    EXPECT(doubles.format == MeshFormat::PlyBinaryLittleEndianDouble);
+    EXPECT(doubles.double_precision_input);
     EXPECT_EQ(doubles.soup.vertices.size(), std::size_t{3});
     EXPECT_EQ(doubles.soup.vertices[1].x, 1.0);
     EXPECT_EQ(doubles.soup.vertices[2].y, 1.0);
@@ -588,6 +590,260 @@ void test_ply_huge_element_counts_are_rejected() {
     EXPECT(rejected_binary);
 }
 
+
+// ---- P1-9: malformed inputs, double precision, write rejection ----
+
+bool load_bytes_throws(const std::vector<unsigned char>& bytes, const char* name) {
+    try {
+        (void)meshready::load_mesh_bytes(bytes, name);
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+std::vector<unsigned char> text_bytes(const std::string& text) {
+    return std::vector<unsigned char>(text.begin(), text.end());
+}
+
+// A binary STL with the given 80-byte header label, a declared triangle
+// count, and that many one-triangle records actually present. Declared and
+// present counts differ in the mismatch cases.
+std::vector<unsigned char> make_binary_stl(const char* label, std::uint32_t declared,
+                                           int records) {
+    std::vector<unsigned char> bytes(80, 0);
+    const std::size_t label_size = std::strlen(label);
+    std::memcpy(bytes.data(), label, std::min(label_size, std::size_t{80}));
+    append_u32(bytes, declared);
+    for (int record = 0; record < records; ++record) {
+        for (int component = 0; component < 3; ++component) {
+            append_f32(bytes, 0.f);
+        }
+        const float corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        for (float value : corners) {
+            append_f32(bytes, value);
+        }
+        append_u16(bytes, 0);
+    }
+    return bytes;
+}
+
+void test_malformed_binary_stl() {
+    // Truncated: the header declares two triangles, one record is present.
+    EXPECT(load_bytes_throws(make_binary_stl("", 2, 1), "truncated.stl"));
+    // Header count vs file size mismatch: five declared, one present.
+    EXPECT(load_bytes_throws(make_binary_stl("", 5, 1), "count_mismatch.stl"));
+    // A record the header does not declare is trailing data, not a mesh.
+    EXPECT(load_bytes_throws(make_binary_stl("", 0, 1), "undeclared_record.stl"));
+    // Trailing bytes after an otherwise valid file are an error.
+    std::vector<unsigned char> trailing = make_binary_stl("", 1, 1);
+    trailing.push_back(0x7f);
+    EXPECT(load_bytes_throws(trailing, "trailing.stl"));
+    // Cut off in the middle of the only record.
+    std::vector<unsigned char> cut = make_binary_stl("", 1, 1);
+    cut.resize(cut.size() - 10);
+    EXPECT(load_bytes_throws(cut, "cut.stl"));
+
+    // An 80-byte header that happens to contain ASCII keywords still parses
+    // as binary when the size matches the declared count exactly: size,
+    // not keywords, decides.
+    const std::vector<unsigned char> facet_header =
+        make_binary_stl("solid facet normal 0 0 0 endsolid", 1, 1);
+    const meshready::LoadedMesh loaded =
+        meshready::load_mesh_bytes(facet_header, "facet_header.stl");
+    EXPECT(loaded.format == MeshFormat::StlBinary);
+    EXPECT(!loaded.double_precision_input);
+    EXPECT_EQ(loaded.mesh.face_count(), 1);
+    EXPECT_EQ(loaded.mesh.vertex_count(), 3);
+}
+
+void test_malformed_ply() {
+    const std::string binary_header =
+        "ply\nformat binary_little_endian 1.0\nelement vertex 3\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element face 1\nproperty list uchar int vertex_indices\nend_header\n";
+    const auto binary_body = [](int vertex_floats, int faces) {
+        std::vector<unsigned char> body;
+        const float coordinates[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        for (int index = 0; index < vertex_floats; ++index) {
+            append_f32(body, coordinates[index % 9]);
+        }
+        for (int face = 0; face < faces; ++face) {
+            body.push_back(3);
+            append_u32(body, 0);
+            append_u32(body, 1);
+            append_u32(body, 2);
+        }
+        return body;
+    };
+    const auto join = [](const std::string& header, const std::vector<unsigned char>& body) {
+        std::vector<unsigned char> bytes(header.begin(), header.end());
+        bytes.insert(bytes.end(), body.begin(), body.end());
+        return bytes;
+    };
+
+    // Truncated binary PLY: three vertices declared, five floats present.
+    EXPECT(load_bytes_throws(join(binary_header, binary_body(5, 0)), "truncated.ply"));
+    // Header count vs body mismatch: one face declared in the header text
+    // above, but use a two-face header with only one face in the body.
+    std::string two_face_header = binary_header;
+    const std::size_t face_at = two_face_header.find("element face 1");
+    two_face_header.replace(face_at, std::string("element face 1").size(), "element face 2");
+    EXPECT(load_bytes_throws(join(two_face_header, binary_body(9, 1)), "face_count.ply"));
+    // Trailing bytes after a valid binary PLY are an error.
+    std::vector<unsigned char> trailing = join(binary_header, binary_body(9, 1));
+    trailing.push_back(0x7f);
+    EXPECT(load_bytes_throws(trailing, "trailing.ply"));
+    // Trailing tokens after a valid ASCII PLY are an error too.
+    const std::string ascii_ply =
+        "ply\nformat ascii 1.0\nelement vertex 3\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+        "0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+    EXPECT(load_bytes_throws(text_bytes(ascii_ply + "99\n"), "trailing_ascii.ply"));
+    // ASCII body shorter than the header counts.
+    EXPECT(load_bytes_throws(
+        text_bytes("ply\nformat ascii 1.0\nelement vertex 3\n"
+                   "property float x\nproperty float y\nproperty float z\n"
+                   "element face 1\nproperty list uchar int vertex_indices\n"
+                   "end_header\n0 0 0\n1 0 0\n"),
+        "short_ascii.ply"));
+
+    // A duplicated x property is an error, not a silent overwrite.
+    EXPECT(load_bytes_throws(
+        text_bytes("ply\nformat ascii 1.0\nelement vertex 3\n"
+                   "property float x\nproperty float x\n"
+                   "property float y\nproperty float z\n"
+                   "element face 1\nproperty list uchar int vertex_indices\n"
+                   "end_header\n0 0 0 0\n1 0 0 0\n0 1 0 0\n3 0 1 2\n"),
+        "duplicate_x.ply"));
+
+    // An unknown element between vertex and face is skipped, scalar
+    // properties and all, in ASCII...
+    const meshready::LoadedMesh with_edge = meshready::load_mesh_bytes(
+        text_bytes("ply\nformat ascii 1.0\nelement vertex 3\n"
+                   "property float x\nproperty float y\nproperty float z\n"
+                   "element edge 2\n"
+                   "property int vertex1\nproperty int vertex2\n"
+                   "element face 1\nproperty list uchar int vertex_indices\n"
+                   "end_header\n0 0 0\n1 0 0\n0 1 0\n0 1\n1 2\n3 0 1 2\n"),
+        "unknown_element.ply");
+    EXPECT_EQ(with_edge.mesh.face_count(), 1);
+    EXPECT_EQ(with_edge.mesh.vertex_count(), 3);
+
+    // ...and in binary. Unknown elements are skipped when their properties
+    // are fixed-size scalars, which is what an edge element carries.
+    const std::string edge_header =
+        "ply\nformat binary_little_endian 1.0\nelement vertex 3\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        "element edge 1\n"
+        "property int vertex1\nproperty int vertex2\n"
+        "element face 1\nproperty list uchar int vertex_indices\nend_header\n";
+    std::vector<unsigned char> edge_body = binary_body(9, 0);
+    append_u32(edge_body, 0);
+    append_u32(edge_body, 1);
+    const std::vector<unsigned char> face_body = binary_body(0, 1);
+    edge_body.insert(edge_body.end(), face_body.begin(), face_body.end());
+    const meshready::LoadedMesh binary_edge =
+        meshready::load_mesh_bytes(join(edge_header, edge_body), "unknown_element_bin.ply");
+    EXPECT_EQ(binary_edge.mesh.face_count(), 1);
+    EXPECT_EQ(binary_edge.mesh.vertex_count(), 3);
+}
+
+void test_double_ply_round_trip() {
+    TriangleSoup soup = make_tetrahedron();
+    // Coordinates that float32 cannot represent exactly.
+    soup.vertices[1].x = 1.0000000001;
+    soup.vertices[2].y = 1.0 / 3.0;
+    soup.vertices[3].z = 0.12345678901234567;
+
+    const std::vector<unsigned char> bytes =
+        meshready::write_mesh_bytes(soup, MeshFormat::PlyBinaryLittleEndianDouble);
+    const std::string header(bytes.begin(), bytes.end());
+    EXPECT(header.find("property double x") != std::string::npos);
+    EXPECT(header.find("property double y") != std::string::npos);
+    EXPECT(header.find("property double z") != std::string::npos);
+
+    const meshready::LoadedMesh loaded = meshready::load_mesh_bytes(bytes, "double.ply");
+    EXPECT(loaded.format == MeshFormat::PlyBinaryLittleEndianDouble);
+    EXPECT(loaded.double_precision_input);
+    const TriangleSoup round_trip = loaded.mesh.to_soup();
+    EXPECT(round_trip.vertices == soup.vertices);
+    EXPECT(round_trip.faces == soup.faces);
+
+    // The float32 binary writer really does lose those coordinates, which
+    // is why --double and the CLI downcast warning exist.
+    const meshready::LoadedMesh floated = meshready::load_mesh_bytes(
+        meshready::write_mesh_bytes(soup, MeshFormat::PlyBinaryLittleEndian), "float.ply");
+    EXPECT(floated.format == MeshFormat::PlyBinaryLittleEndian);
+    EXPECT(!floated.double_precision_input);
+    EXPECT(floated.mesh.to_soup().vertices != soup.vertices);
+
+    // An ASCII PLY with double properties is also a double-precision input.
+    const meshready::LoadedMesh ascii_double = meshready::load_mesh_bytes(
+        text_bytes("ply\nformat ascii 1.0\nelement vertex 3\n"
+                   "property double x\nproperty double y\nproperty double z\n"
+                   "element face 1\nproperty list uchar int vertex_indices\n"
+                   "end_header\n0 0 0\n1.0000000001 0 0\n0 1 0\n3 0 1 2\n"),
+        "ascii_double.ply");
+    EXPECT(ascii_double.format == MeshFormat::PlyAscii);
+    EXPECT(ascii_double.double_precision_input);
+    EXPECT_EQ(ascii_double.mesh.to_soup().vertices[1].x, 1.0000000001);
+
+    // format_from_path: --double selects the double PLY format and is
+    // rejected for STL and for ASCII.
+    EXPECT(meshready::format_from_path("model.ply", false, true) ==
+           MeshFormat::PlyBinaryLittleEndianDouble);
+    EXPECT(meshready::format_from_path("model.ply", false, false) ==
+           MeshFormat::PlyBinaryLittleEndian);
+    const auto format_throws = [](const char* path, bool ascii, bool dbl) {
+        try {
+            (void)meshready::format_from_path(path, ascii, dbl);
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    EXPECT(format_throws("model.stl", false, true));
+    EXPECT(format_throws("model.ply", true, true));
+}
+
+void test_write_rejects_non_finite_and_degenerate() {
+    const MeshFormat formats[] = {MeshFormat::StlAscii, MeshFormat::StlBinary,
+                                  MeshFormat::PlyAscii, MeshFormat::PlyBinaryLittleEndian,
+                                  MeshFormat::PlyBinaryLittleEndianDouble};
+    const auto write_throws = [](const TriangleSoup& soup, MeshFormat format) {
+        try {
+            (void)meshready::write_mesh_bytes(soup, format);
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+
+    const double bad_values[] = {std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::infinity(),
+                                 -std::numeric_limits<double>::infinity()};
+    for (double bad : bad_values) {
+        TriangleSoup soup = make_single_triangle();
+        soup.vertices[1].x = bad;
+        for (MeshFormat format : formats) {
+            EXPECT(write_throws(soup, format));
+        }
+    }
+
+    // A face with a repeated vertex index is degenerate and must not be
+    // written in any format.
+    const std::array<int, 3> degenerate_faces[] = {{0, 1, 1}, {0, 0, 0}, {2, 1, 2}};
+    for (const std::array<int, 3>& face : degenerate_faces) {
+        TriangleSoup soup = make_single_triangle();
+        soup.faces[0] = face;
+        for (MeshFormat format : formats) {
+            EXPECT(write_throws(soup, format));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -601,6 +857,10 @@ int main() {
     test_errors_and_report();
     test_memory_bytes_match_files();
     test_ply_huge_element_counts_are_rejected();
+    test_malformed_binary_stl();
+    test_malformed_ply();
+    test_double_ply_round_trip();
+    test_write_rejects_non_finite_and_degenerate();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

@@ -53,6 +53,9 @@
     <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
       <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
     </label>
+    <label title="Split non-manifold edges (edges shared by more than two faces) before hole filling, by duplicating vertices. Faces are kept; only vertices are split.">
+      <input id="fix-non-manifold" type="checkbox"> Fix non-manifold
+    </label>
     <label title="Fill boundary loops of at most this many edges on the Before mesh. 32 is a starting value for small holes. A larger value is slower when a long loop is filled.">
       Max hole edges
       <input id="max-edges" type="number" min="0" step="1" value="32" inputmode="numeric">
@@ -61,7 +64,7 @@
     <button id="cancel-repair" type="button" hidden>Cancel repair</button>
   </div>
   <p class="meta">Mouse: drag to rotate · right-drag to pan · wheel zooms to the cursor · double-click a point to focus it. Before and After cameras stay linked.</p>
-  <p id="repair-note" class="meta"></p>
+  <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
   <p id="status" role="status"></p>
   <main>
     <section class="pane" id="before-pane">

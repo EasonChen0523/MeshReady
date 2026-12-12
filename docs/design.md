@@ -20,7 +20,17 @@ Hole filling, component removal, and non-manifold repair are implemented. See `d
 
 There is no third-party mesh library. The half-edge structure, the file parsers, and the repair code use only the C++17 standard library.
 
-`wasm/meshready_wasm.cpp` is an optional Emscripten binding, compiled only when `MESHREADY_WASM` is on. It calls `load_mesh_bytes`, `fill_small_holes`, and `write_mesh_bytes` and always writes binary little-endian PLY with the per-face `added` property. It does not run component removal or non-manifold repair, so its JSON report says `"off"` for both. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
+`wasm/meshready_wasm.cpp` is an optional Emscripten binding, compiled only when `MESHREADY_WASM` is on. It calls the same core library as the CLI (`load_mesh_bytes`, the repair passes, `write_mesh_bytes`) and returns the same JSON report, but its defaults differ from the CLI's in fixed ways:
+
+| Behavior | CLI | WASM viewer |
+| --- | --- | --- |
+| Hole filling | off unless `--fill-holes <n>` | always runs, with the viewer's max hole boundary |
+| `added` face property | only with `--mark-added` (PLY only) | always written |
+| Component removal | off unless `--remove-small-components <n>` | optional Remove floating checkbox (keep only the largest component) |
+| Non-manifold repair | off unless `--fix-non-manifold` | optional Fix non-manifold checkbox |
+| Output format | `.stl`/`.ply`, binary or `--ascii`, `--double` for binary PLY | always binary little-endian PLY, float32 coordinates |
+
+So a viewer repair is equivalent to the CLI pipeline with `--fill-holes` and `--mark-added` always on, `--remove-small-components <n> --keep-largest` and `--fix-non-manifold` following their checkboxes, and binary PLY output; the passes run in the same remove, fix, fill order, and the JSON report says `"off"` for a checkbox pass that is unticked. There is no ASCII or `--double` output in the browser, so a double-precision PLY input repaired in the viewer is downcast to float32. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
 
 The viewer keeps large files off the main thread: `viewer/js/parse-worker.js` parses STL/PLY and computes boundary edges in a worker, and `viewer/js/repair-worker.js` runs the WebAssembly repair in another one. Both sides enforce the same 100 MB input limit (`MAX_MESH_BYTES` in `viewer/js/parse.js`, `kMaxInputBytes` in `wasm/meshready_wasm.cpp`): a file over the limit asks for confirmation before loading and is refused by in-browser repair. Cancelling a repair terminates the repair worker and a fresh one is created on the next run, because a running `repairMesh()` call cannot process a cancel message. three.js 0.187.0 is vendored under `viewer/vendor/` and `viewer/index.html` sets a same-origin Content-Security-Policy, so the viewer loads no JavaScript from a third party; the Pages workflow needs no extra step because the vendored files are committed with the rest of `viewer/`.
 
@@ -59,11 +69,11 @@ A component is a maximal set of faces that can reach each other across shared ed
 
 ## File formats
 
-STL ASCII is recognized when the file starts with `solid` (any case) and does not look like a binary STL. Binary STL is the 80-byte header, a little-endian triangle count, and 50-byte triangle records. Normals in the file are ignored. The writer emits a zero normal.
+Binary STL is recognized by size first: an 80-byte header, a little-endian triangle count, and exactly that many 50-byte triangle records. A binary header that happens to contain ASCII keywords such as `solid` or `facet` still parses as binary when the size matches. STL ASCII is the fallback for text files starting with `solid` (any case). Truncated records and trailing bytes after the declared triangles are errors. Normals in the file are ignored. The writer emits a zero normal.
 
-PLY reading follows the header. Vertex properties other than `x`, `y`, and `z` are skipped. Face vertex indices are the `vertex_indices` or `vertex_index` list, or the only list property on the face. Faces that are not triangles are rejected. `binary_big_endian` is rejected. Unknown elements are rejected so the binary layout cannot be misread.
+PLY reading follows the header. Vertex properties other than `x`, `y`, and `z` are skipped, and a duplicated `x`, `y`, or `z` property is an error. Face vertex indices are the `vertex_indices` or `vertex_index` list, or the only list property on the face. Faces that are not triangles are rejected. `binary_big_endian` is rejected. Elements other than `vertex` and `face` are skipped when their properties are fixed-size scalars, so files with an `edge` element still load; an unknown element with a list property is rejected, since its body cannot be skipped reliably. A body that is shorter than the header counts, or has trailing bytes or tokens after them, is an error.
 
-The ASCII PLY writer stores coordinates as `double` so a text round-trip keeps the full value. The binary PLY writer stores coordinates as little-endian `float`.
+Coordinates are `double` internally. The ASCII PLY writer stores them as `double` text so a round-trip keeps the full value. Binary output stores float32 coordinates by default: binary STL always, and binary PLY unless `--double` is given, which writes binary PLY with `double` (`float64`) vertex coordinates (`MeshFormat::PlyBinaryLittleEndianDouble`). `--double` is binary-PLY only; combining it with `--ascii` or an `.stl` output is an error. A PLY input whose `x`/`y`/`z` properties are all `double` (ASCII or binary) is a double-precision input (`LoadedMesh::double_precision_input`); writing it to binary float32 output downcasts every coordinate, so the CLI warns on stderr and suggests `--double` (PLY) or `--ascii`. Writing a soup with a non-finite coordinate or a face with a repeated vertex index is rejected in every format.
 
 `--mark-added` adds a per-face `property uchar added` to PLY output. The value is 0 for a face that was already loaded and survived component removal, and 1 for a face appended by repair. Component removal runs before hole filling and deletes faces, so the CLI captures the face count after removal and before filling; hole filling only appends, so the flags line up with the new faces. The property is omitted unless the flag is set, and STL output never includes it (`--mark-added` with an `.stl` path is an error). On read, an integer face scalar named `added` is stored in `TriangleSoup::face_added`. A float or list with that name is skipped, the same as any other extra face field. The half-edge mesh does not keep the flags; `to_soup()` leaves `face_added` empty.
 
@@ -76,6 +86,8 @@ Hole filling is for open surfaces. Intraoral scans are one example: the scan is 
 - A lone loop within the threshold is filled. That closes one small hole in an otherwise closed mesh.
 - Skip loops that touch a non-manifold edge or vertex.
 - Do not add faces merely to force every open surface to be watertight.
+
+The report field `largest_boundary_preserved` means the largest loop is still present in the mesh after repair, not necessarily that it was deliberately preserved: it is also true when the largest loop was skipped for exceeding `max_boundary_edges` (or another skip reason), and false when there were no boundary loops or when the largest loop itself was filled. The name is kept for compatibility; see `docs/hole-filling.md`.
 
 The triangulation is a minimum-area, dihedral-weighted dynamic program in the style of Liepa 2003, with a fan when that program cannot cover the polygon. Refinement and fairing of new interior vertices are not implemented.
 
@@ -90,7 +102,13 @@ Component removal drops scanner-noise specks:
 - Deleting every component leaves an empty mesh, which is not an error, and an empty mesh is returned unchanged.
 - The mesh is rebuilt from the kept faces with `from_soup()`, so kept faces keep their relative order and vertices used only by removed faces are dropped.
 
-Non-manifold repair splits vertices along non-manifold edges (and pinched vertices): for each vertex, its incident faces are partitioned into umbrellas linked only by manifold edges incident to that vertex, and each umbrella gets its own copy of the vertex at the same coordinates. The mesh is rebuilt with `from_soup(..., weld=false)`; no faces are deleted, the face count is unchanged, and the pass is repeated (at most 5 times) while it makes progress. The WASM entry point does not run this pass; it is CLI-only for now.
+Non-manifold repair splits vertices along non-manifold edges (and pinched vertices): for each vertex, its incident faces are partitioned into umbrellas linked only by manifold edges incident to that vertex, and each umbrella gets its own copy of the vertex at the same coordinates. The mesh is rebuilt with `from_soup(..., weld=false)`; no faces are deleted, the face count is unchanged, and the pass is repeated (at most 5 times) while it makes progress. In the WASM viewer this pass runs only when the Fix non-manifold checkbox is ticked (see the CLI/WASM differences above).
+
+## CI, sanitizers, and fuzzing
+
+`.github/workflows/build.yml` has three jobs: a Release build with the full `ctest` suite, a sanitizers job that builds with `-fsanitize=address,undefined` and runs the same suite under ASan+UBSan, and a WASM job that builds the module with Emscripten and runs `scripts/wasm_smoke.mjs` (which includes malformed and truncated input cases). `.github/workflows/pages.yml` deploys the viewer. GitHub Actions in both workflows are pinned by commit SHA with a version comment, so an upstream tag move cannot silently change CI.
+
+A libFuzzer target for the parsers lives in `fuzz/load_mesh_fuzzer.cpp`: the first input byte selects `.ply` or `.stl` and the rest goes to `load_mesh_bytes()`. It is built only with `-DMESHREADY_FUZZ=ON` (Clang; the core library is instrumented with `-fsanitize=fuzzer-no-link,address`), seeded from `data/synthetic/`; see `fuzz/README.md`. Running the fuzzer in CI and coverage reporting are both deferred: the sanitizers job covers the existing tests on every push, and the fuzzer is available for local runs until a CI budget and corpus storage are decided.
 
 ## Data
 

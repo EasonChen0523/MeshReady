@@ -6,10 +6,10 @@
 // filling, like the CLI with --fill-holes and --mark-added, and it always
 // writes binary little-endian PLY. When the caller asks to remove floating
 // components, it first keeps only the largest component (the CLI's
-// --keep-largest), before hole filling, matching the CLI pipeline order.
-// It does not run non-manifold repair, unlike the full CLI pipeline, and
-// its JSON report says "off" for that pass. Non-manifold repair exists in
-// the core library and the CLI; the WASM binding simply does not call it yet.
+// --keep-largest); when the caller asks to fix non-manifold edges, it then
+// splits them (the CLI's --fix-non-manifold); hole filling runs last. That
+// remove -> fix -> fill order matches the CLI pipeline, and the JSON report
+// says "off" for each optional pass the caller did not ask for.
 
 #include "meshready/io.hpp"
 #include "meshready/repair.hpp"
@@ -89,7 +89,8 @@ emscripten::val failure(const std::string& message) {
 }
 
 emscripten::val repair_mesh(const emscripten::val& input, const std::string& filename,
-                            int max_boundary_edges, bool remove_floating) {
+                            int max_boundary_edges, bool remove_floating,
+                            bool fix_non_manifold) {
     try {
         if (max_boundary_edges < 0) {
             throw std::runtime_error("max boundary edges must be a non-negative integer");
@@ -113,9 +114,16 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         if (remove_floating) {
             remove_report = meshready::remove_small_components(mesh, 0, true);
         }
+        // Non-manifold repair splits vertices but never deletes or adds
+        // faces, and it runs before hole filling (which skips loops touching
+        // non-manifold edges), matching the CLI order.
+        meshready::RepairReport fix_report;
+        if (fix_non_manifold) {
+            fix_report = meshready::fix_non_manifold(mesh);
+        }
         // Hole filling only appends faces, so indices below this count are the
-        // faces that survived removal and anything after them was added by
-        // this run.
+        // faces that survived removal and non-manifold repair and anything
+        // after them was added by this run.
         const int faces_before_repair = mesh.face_count();
         const meshready::RepairReport fill_report =
             meshready::fill_small_holes(mesh, max_boundary_edges);
@@ -147,7 +155,8 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         report.fill_holes = fill_report;
         report.remove_small_components_applied = remove_floating;
         report.remove_small_components = remove_report;
-        report.fix_non_manifold_applied = false;
+        report.fix_non_manifold_applied = fix_non_manifold;
+        report.fix_non_manifold = fix_report;
 
         emscripten::val result = emscripten::val::object();
         result.set("ok", true);

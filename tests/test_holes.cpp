@@ -607,6 +607,63 @@ void test_report_json_with_removal() {
     EXPECT(text.find("stub") == std::string::npos);
 }
 
+
+// P1-9: a boundary loop well over 100 edges. A flat annulus (ring) with
+// 200 segments has a 200-edge inner loop and a 200-edge outer loop; the
+// outer loop has the longer perimeter, so it is the largest and stays,
+// and the 200-edge inner hole is filled with 198 triangles. The elapsed
+// time is printed and only sanity-checked against a very generous bound:
+// this guards against an accidental complexity blow-up, not against
+// ordinary machine-speed differences.
+void test_large_boundary_loop_fills() {
+    constexpr int kSegments = 200;
+    constexpr double kPi = 3.14159265358979323846;
+    TriangleSoup soup;
+    for (int index = 0; index < kSegments; ++index) {
+        const double angle = 2.0 * kPi * static_cast<double>(index) / kSegments;
+        soup.vertices.push_back(Vec3{std::cos(angle), std::sin(angle), 0});
+    }
+    for (int index = 0; index < kSegments; ++index) {
+        const double angle = 2.0 * kPi * static_cast<double>(index) / kSegments;
+        soup.vertices.push_back(Vec3{2.0 * std::cos(angle), 2.0 * std::sin(angle), 0});
+    }
+    for (int index = 0; index < kSegments; ++index) {
+        const int next = (index + 1) % kSegments;
+        const int inner = index;
+        const int inner_next = next;
+        const int outer = kSegments + index;
+        const int outer_next = kSegments + next;
+        soup.faces.push_back({inner, outer, outer_next});
+        soup.faces.push_back({inner, outer_next, inner_next});
+    }
+
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    EXPECT_EQ(mesh.face_count(), 2 * kSegments);
+    expect_loops(mesh, {kSegments, kSegments});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+
+    const auto start = std::chrono::steady_clock::now();
+    const RepairReport report = meshready::fill_small_holes(mesh, kSegments);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    std::cout << "large boundary fill: " << elapsed.count() << " ms for a " << kSegments
+              << "-edge hole\n";
+    EXPECT(elapsed.count() < 120000);
+
+    EXPECT_EQ(report.boundary_loops_found, 2);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT_EQ(report.faces_added, kSegments - 2);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT_EQ(mesh.face_count(), 2 * kSegments + (kSegments - 2));
+    expect_loops(mesh, {kSegments});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+    expect_consistent_orientation(mesh.to_soup());
+}
+
 }  // namespace
 
 int main() {
@@ -625,6 +682,7 @@ int main() {
     test_large_mesh_hole_filling();
     test_report_json();
     test_report_json_with_removal();
+    test_large_boundary_loop_fills();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

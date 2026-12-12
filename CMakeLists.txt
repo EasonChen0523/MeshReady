@@ -29,6 +29,7 @@ meshready_warnings(meshready_core)
 
 add_executable(meshready apps/meshready.cpp)
 target_link_libraries(meshready PRIVATE meshready_core)
+target_compile_definitions(meshready PRIVATE "MESHREADY_VERSION=\"${PROJECT_VERSION}\"")
 meshready_warnings(meshready)
 
 enable_testing()
@@ -219,6 +220,57 @@ add_test(
           -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_max.stl
           --fill-holes 512)
 set_tests_properties(cli_fill_holes_max_accepted PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+
+add_test(
+  NAME cli_double_ply_output
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_double.ply
+          --double)
+set_tests_properties(cli_double_ply_output PROPERTIES
+  PASS_REGULAR_EXPRESSION "output_format: ply_binary")
+
+# CLI error paths (P1-9). tests/cli_negative.cmake runs one scenario per
+# MODE and checks the exit code, the error text, and that no output file
+# was written. The version scenario checks the exact --version output.
+function(meshready_cli_negative name mode output)
+  add_test(
+    NAME ${name}
+    COMMAND ${CMAKE_COMMAND}
+            -DMODE=${mode}
+            -DPROG=$<TARGET_FILE:meshready>
+            -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output}
+            -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}
+            -DEXPECTED_VERSION=${PROJECT_VERSION}
+            -P ${CMAKE_SOURCE_DIR}/tests/cli_negative.cmake)
+endfunction()
+
+meshready_cli_negative(cli_unknown_flag unknown_flag cli_unknown_flag_out.stl)
+meshready_cli_negative(cli_duplicate_ascii duplicate_ascii cli_duplicate_ascii_out.stl)
+meshready_cli_negative(cli_duplicate_double duplicate_double cli_duplicate_double_out.ply)
+meshready_cli_negative(cli_output_missing_value output_missing_value cli_missing_value_out.stl)
+meshready_cli_negative(cli_fill_holes_negative fill_holes_negative cli_fill_negative_out.stl)
+meshready_cli_negative(cli_fill_holes_non_numeric fill_holes_non_numeric cli_fill_non_numeric_out.stl)
+meshready_cli_negative(cli_nonexistent_input nonexistent_input cli_nonexistent_out.stl)
+meshready_cli_negative(cli_bad_output_extension bad_output_extension cli_bad_extension_out.obj)
+meshready_cli_negative(cli_version version cli_version_unused.stl)
+
+# Optional libFuzzer target for the mesh parsers (see fuzz/README.md). Off
+# by default; requires Clang. The core library is instrumented too, so the
+# fuzzer gets coverage and AddressSanitizer checks inside the parsers.
+option(MESHREADY_FUZZ "Build the libFuzzer load_mesh target (requires Clang)" OFF)
+if(MESHREADY_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "MESHREADY_FUZZ requires Clang (-fsanitize=fuzzer)")
+  endif()
+  target_compile_options(meshready_core PRIVATE -fsanitize=fuzzer-no-link,address)
+  add_executable(meshready_fuzz_load_mesh fuzz/load_mesh_fuzzer.cpp)
+  target_link_libraries(meshready_fuzz_load_mesh PRIVATE meshready_core)
+  meshready_warnings(meshready_fuzz_load_mesh)
+  target_compile_options(meshready_fuzz_load_mesh PRIVATE -fsanitize=fuzzer,address)
+  target_link_options(meshready_fuzz_load_mesh PRIVATE -fsanitize=fuzzer,address)
+endif()
 
 # Optional WebAssembly build of the same core. Native configures leave this
 # off, so the CLI and the tests never include Emscripten headers.

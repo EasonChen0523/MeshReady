@@ -124,6 +124,9 @@ export function createViewport(canvas) {
         depthWrite: false,
     });
 
+    let lastWidth = 0;
+    let lastHeight = 0;
+    let lastRatio = 0;
     let payload = null;
     let baseMesh = null;
     let addedMesh = null;
@@ -250,19 +253,29 @@ export function createViewport(canvas) {
             camera.updateProjectionMatrix();
             controls.update();
         },
+        // Returns true when the canvas size or pixel ratio changed (and
+        // the renderer was resized), so the render-on-demand frame loop
+        // knows a redraw is needed. Unchanged calls are cheap no-ops.
         resize() {
             const width = canvas.clientWidth;
             const height = canvas.clientHeight;
             if (width < 1 || height < 1) {
-                return;
+                return false;
             }
             const ratio = Math.min(window.devicePixelRatio || 1, 2);
+            if (width === lastWidth && height === lastHeight && ratio === lastRatio) {
+                return false;
+            }
+            lastWidth = width;
+            lastHeight = height;
+            lastRatio = ratio;
             if (renderer.getPixelRatio() !== ratio) {
                 renderer.setPixelRatio(ratio);
             }
             renderer.setSize(width, height, false);
             camera.aspect = width / height;
             camera.updateProjectionMatrix();
+            return true;
         },
         render() {
             renderer.render(scene, camera);
