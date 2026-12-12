@@ -2,6 +2,7 @@
 
 #include "byte_io.hpp"
 
+#include <charconv>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -50,6 +51,19 @@ std::string json_escape(const std::string& text) {
     return escaped;
 }
 
+// Shortest round-trip decimal for a double, so an epsilon of 1e-4 prints
+// as 1e-04 instead of 0.00010000000000000000479.
+std::string format_double(double value) {
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    if (result.ec == std::errc()) {
+        return std::string(buffer, result.ptr);
+    }
+    std::ostringstream out;
+    out << value;
+    return out.str();
+}
+
 }  // namespace
 
 std::string stats_report_json(const StatsReport& report) {
@@ -66,7 +80,31 @@ std::string stats_report_json(const StatsReport& report) {
     out << "  \"components\": " << report.stats.components << ",\n";
     out << "  \"non_manifold_edges\": " << report.stats.non_manifold_edges << ",\n";
     out << "  \"degenerate_faces_skipped\": " << report.degenerate_faces_skipped << ",\n";
+    out << "  \"diagnosis\": {\n";
+    out << "    \"duplicate_points\": {\n";
+    out << "      \"epsilon\": " << format_double(report.diagnosis.epsilon) << ",\n";
+    out << "      \"exact_duplicate_groups\": " << report.diagnosis.exact_duplicate_groups
+        << ",\n";
+    out << "      \"exact_duplicate_vertices\": " << report.diagnosis.exact_duplicate_vertices
+        << ",\n";
+    out << "      \"near_duplicate_groups\": " << report.diagnosis.near_duplicate_groups
+        << ",\n";
+    out << "      \"near_duplicate_vertices\": " << report.diagnosis.near_duplicate_vertices
+        << "\n";
+    out << "    }\n";
+    out << "  },\n";
     out << "  \"repairs\": {\n";
+    if (!report.weld_duplicate_points_applied) {
+        out << "    \"weld_duplicate_points\": \"off\",\n";
+    } else {
+        const RepairReport& welded = report.weld_duplicate_points;
+        out << "    \"weld_duplicate_points\": {\n";
+        out << "      \"status\": \"applied\",\n";
+        out << "      \"epsilon\": " << format_double(welded.weld_epsilon) << ",\n";
+        out << "      \"vertices_merged\": " << welded.vertices_merged << ",\n";
+        out << "      \"faces_removed\": " << welded.faces_removed << "\n";
+        out << "    },\n";
+    }
     if (!report.fill_holes_applied) {
         out << "    \"fill_small_holes\": \"off\",\n";
     } else {

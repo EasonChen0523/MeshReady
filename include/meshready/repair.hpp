@@ -14,9 +14,10 @@ struct SkippedBoundary {
 };
 
 // Result of one repair pass. Each pass fills only the counters it owns:
-// fill_small_holes fills the hole counters, remove_small_components fills
-// components_removed and faces_removed, and fix_non_manifold fills
-// non_manifold_edges_fixed. The rest stay zero.
+// weld_duplicate_points fills vertices_merged, faces_removed and
+// weld_epsilon, fill_small_holes fills the hole counters,
+// remove_small_components fills components_removed and faces_removed, and
+// fix_non_manifold fills non_manifold_edges_fixed. The rest stay zero.
 struct RepairReport {
     int max_boundary_edges = 0;
     int boundary_loops_found = 0;
@@ -38,7 +39,65 @@ struct RepairReport {
     int components_removed = 0;
     int faces_removed = 0;
     int non_manifold_edges_fixed = 0;
+    int vertices_merged = 0;
+    double weld_epsilon = 0;
 };
+
+// Default distance (in mesh units) at or below which two vertices count as
+// near-duplicates. MeshReady does not know the unit; intraoral scans are
+// normally in millimetres, where 1e-4 is 0.1 micrometres: far below scan
+// accuracy and margin-line precision, but above the float32 quantization
+// step at typical scan coordinates (about 4e-6 to 8e-6 mm), so vertices
+// that only differ by float32 rounding are still caught. Callers repairing
+// scanner stitching gaps pass a larger epsilon explicitly.
+inline constexpr double kDefaultDuplicateEpsilon = 1e-4;
+
+// Read-only duplicate-point diagnosis of a mesh as loaded. Counts cover
+// every vertex in the mesh, including vertices no face uses. Note that STL
+// import already welds exact positions, so an STL input normally reports
+// zero exact duplicates; PLY import keeps stored indices, so PLY seams and
+// duplicated scan points show up here.
+//
+// exact_duplicate_groups counts positions shared by two or more vertices;
+// exact_duplicate_vertices counts the redundant vertices beyond the first
+// at each such position (the number an exact weld would merge away).
+// near_duplicate_groups counts epsilon-clusters that join two or more
+// distinct exact positions; near_duplicate_vertices counts the additional
+// vertices an epsilon weld would merge beyond the exact ones. Clusters are
+// transitive (chaining): points linked by a chain of within-epsilon steps
+// form one cluster even when the ends are farther than epsilon apart.
+struct DuplicatePointDiagnosis {
+    double epsilon = kDefaultDuplicateEpsilon;
+    int exact_duplicate_groups = 0;
+    int exact_duplicate_vertices = 0;
+    int near_duplicate_groups = 0;
+    int near_duplicate_vertices = 0;
+};
+
+// Diagnose duplicate points without modifying the mesh. Throws
+// std::invalid_argument when epsilon is negative or not finite. Runs in
+// expected linear time with a spatial hash grid, not O(n^2).
+DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh,
+                                                  double epsilon = kDefaultDuplicateEpsilon);
+
+// Merge vertices that share a position (epsilon == 0) or lie within
+// epsilon of each other, then rebuild the mesh. Each cluster keeps the
+// position of its lowest-index vertex exactly; other vertices move to it.
+// Faces whose corners collapse to a repeated vertex are dropped and counted
+// in faces_removed (and added to the skipped-degenerate tally). Vertices no
+// face uses are kept unless they merge into another vertex. Sets
+// vertices_merged, faces_removed and weld_epsilon. A mesh with nothing to
+// merge is left unchanged. Throws std::invalid_argument when epsilon is
+// negative or not finite.
+//
+// Welding is opt-in because duplicated vertices are sometimes intentional:
+// a PLY seam keeps two vertices at one position for UV or normal splits,
+// and welding destroys that split. Diagnosis is always safe; this pass is
+// not. Callers run it before remove_small_components, fix_non_manifold and
+// fill_small_holes, so later passes see the welded topology (a seam that
+// looked like two components and two boundary loops becomes one of each).
+RepairReport weld_duplicate_points(HalfedgeMesh& mesh,
+                                   double epsilon = kDefaultDuplicateEpsilon);
 
 // Largest boundary loop accepted for hole filling, in edges. The CLI, the
 // viewer, and the WebAssembly entry point all reject larger values, and the
@@ -86,8 +145,8 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges);
 //
 // The mesh is rebuilt with from_soup(), so kept faces keep their relative
 // order and the half-edge structure, twins, and degenerate-face tally are
-// rebuilt from scratch. Callers run this pass before fix_non_manifold and
-// fill_small_holes.
+// rebuilt from scratch. Callers run this pass after weld_duplicate_points and
+// before fix_non_manifold and fill_small_holes.
 RepairReport remove_small_components(HalfedgeMesh& mesh, int min_faces, bool keep_largest);
 
 // Make every edge incident to at most two oppositely oriented faces.

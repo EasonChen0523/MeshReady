@@ -7,10 +7,9 @@
 
 namespace meshready {
 
-// JSON stats report. Each repair pass is recorded when its *_applied flag
-// is set; otherwise the report says "off" for that pass. The WASM entry
-// point never runs component removal or non-manifold repair, so it leaves
-// those flags unset.
+// JSON stats report. The diagnosis describes the input mesh as loaded,
+// before any repair pass runs. Each repair pass is recorded when its
+// *_applied flag is set; otherwise the report says "off" for that pass.
 struct StatsReport {
     std::string input_path;
     std::string output_path;
@@ -18,6 +17,9 @@ struct StatsReport {
     std::string output_format;
     MeshStats stats;
     int degenerate_faces_skipped = 0;
+    DuplicatePointDiagnosis diagnosis;
+    bool weld_duplicate_points_applied = false;
+    RepairReport weld_duplicate_points;
     bool fill_holes_applied = false;
     RepairReport fill_holes;
     bool remove_small_components_applied = false;

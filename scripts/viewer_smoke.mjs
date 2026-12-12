@@ -30,6 +30,7 @@ assert(indexHtml.includes('http-equiv="Content-Security-Policy"'), "index.html h
 assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self");
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
 assert(indexHtml.includes('id="fix-non-manifold"'), "index.html has no fix-non-manifold checkbox");
+assert(indexHtml.includes('id="weld-duplicates"'), "index.html has no weld-duplicates checkbox");
 assert(indexHtml.includes("Repair module loads on first Repair."), "index.html does not note lazy repair loading");
 
 const mainJs = readFileSync(path.join(viewer, "js/main.js"), "utf-8");
@@ -39,6 +40,7 @@ assert(mainJs.includes("MAX_MESH_BYTES"), "main.js does not check the size limit
 assert(!mainJs.includes("parseMesh(buffer"), "main.js still parses on the main thread");
 assert(!mainJs.includes("boundaryEdges(parsed"), "main.js still computes boundary edges on the main thread");
 assert(mainJs.includes("fixNonManifold"), "main.js does not pass fixNonManifold");
+assert(mainJs.includes("weldDuplicates"), "main.js does not pass weldDuplicates");
 assert(!mainJs.includes("probeRepair"), "main.js still probes/loads repair on page load");
 assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty flag");
 

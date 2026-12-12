@@ -16,7 +16,7 @@ Implemented:
 - a hand-written JSON stats report
 - an optional PLY per-face `added` property, written by `--mark-added`
 
-Hole filling, component removal, and non-manifold repair are implemented. See `docs/hole-filling.md`.
+Duplicate-point diagnosis and welding, hole filling, component removal, and non-manifold repair are implemented. See `docs/hole-filling.md`.
 
 There is no third-party mesh library. The half-edge structure, the file parsers, and the repair code use only the C++17 standard library.
 
@@ -26,11 +26,13 @@ There is no third-party mesh library. The half-edge structure, the file parsers,
 | --- | --- | --- |
 | Hole filling | off unless `--fill-holes <n>` | always runs, with the viewer's max hole boundary |
 | `added` face property | only with `--mark-added` (PLY only) | always written |
+| Duplicate-point diagnosis | always, read-only, in stdout and the report | always, in the report |
+| Duplicate-point welding | off unless `--weld-duplicates [epsilon]` | optional Weld duplicate points checkbox (default epsilon) |
 | Component removal | off unless `--remove-small-components <n>` | optional Remove floating checkbox (keep only the largest component) |
 | Non-manifold repair | off unless `--fix-non-manifold` | optional Fix non-manifold checkbox |
 | Output format | `.stl`/`.ply`, binary or `--ascii`, `--double` for binary PLY | always binary little-endian PLY, float32 coordinates |
 
-So a viewer repair is equivalent to the CLI pipeline with `--fill-holes` and `--mark-added` always on, `--remove-small-components <n> --keep-largest` and `--fix-non-manifold` following their checkboxes, and binary PLY output; the passes run in the same remove, fix, fill order, and the JSON report says `"off"` for a checkbox pass that is unticked. There is no ASCII or `--double` output in the browser, so a double-precision PLY input repaired in the viewer is downcast to float32. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
+So a viewer repair is equivalent to the CLI pipeline with `--fill-holes` and `--mark-added` always on, `--weld-duplicates`, `--remove-small-components <n> --keep-largest` and `--fix-non-manifold` following their checkboxes, and binary PLY output; the passes run in the same weld, remove, fix, fill order, and the JSON report says `"off"` for a checkbox pass that is unticked. There is no ASCII or `--double` output in the browser, so a double-precision PLY input repaired in the viewer is downcast to float32. The core sources do not include Emscripten headers. Built `.wasm` files are not committed.
 
 The viewer keeps large files off the main thread: `viewer/js/parse-worker.js` parses STL/PLY and computes boundary edges in a worker, and `viewer/js/repair-worker.js` runs the WebAssembly repair in another one. Both sides enforce the same 100 MB input limit (`MAX_MESH_BYTES` in `viewer/js/parse.js`, `kMaxInputBytes` in `wasm/meshready_wasm.cpp`): a file over the limit asks for confirmation before loading and is refused by in-browser repair. Cancelling a repair terminates the repair worker and a fresh one is created on the next run, because a running `repairMesh()` call cannot process a cancel message. three.js 0.187.0 is vendored under `viewer/vendor/` and `viewer/index.html` sets a same-origin Content-Security-Policy, so the viewer loads no JavaScript from a third party; the Pages workflow needs no extra step because the vendored files are committed with the rest of `viewer/`.
 
@@ -91,7 +93,9 @@ The report field `largest_boundary_preserved` means the largest loop is still pr
 
 The triangulation is a minimum-area, dihedral-weighted dynamic program in the style of Liepa 2003, with a fan when that program cannot cover the polygon. Refinement and fairing of new interior vertices are not implemented.
 
-Repairs run in this order: `remove_small_components`, then `fix_non_manifold`, then `fill_small_holes` — clear noise first, repair topology next, fill holes last. The CLI flags are `--remove-small-components <min_faces>` (with an optional `--keep-largest` modifier), `--fix-non-manifold`, and `--fill-holes <max_boundary_edges>`.
+Repairs run in this order: `weld_duplicate_points`, then `remove_small_components`, then `fix_non_manifold`, then `fill_small_holes` — merge duplicated points first so later passes see the welded topology, clear noise next, repair topology, fill holes last. The CLI flags are `--weld-duplicates [epsilon]`, `--remove-small-components <min_faces>` (with an optional `--keep-largest` modifier), `--fix-non-manifold`, and `--fill-holes <max_boundary_edges>`.
+
+Duplicate-point diagnosis (`diagnose_duplicate_points`) always runs on the mesh as loaded and is read-only: it counts exact-duplicate groups and redundant vertices, plus near-duplicate groups and the additional vertices an epsilon weld would merge, using a spatial hash grid in expected linear time. STL import already welds exact positions, so STL input normally diagnoses zero exact duplicates; PLY seams show up. Welding (`weld_duplicate_points`) is opt-in because PLY seams duplicate vertices intentionally for UV or normal splits. Clusters are transitive (chaining): a chain of within-epsilon steps merges into one cluster whose representative keeps the lowest-index vertex position, so a large epsilon can collapse a thin feature through a chain. Faces collapsed to a repeated corner are dropped. The default epsilon is 1e-4 mesh units (0.1 micrometres in millimetres).
 
 The CLI validates its outputs before loading or repairing anything: the output and report paths must differ from the input path and from each other, and their parent directories must exist. The mesh and the report are written atomically — each to a temporary file in the same directory, renamed over the destination after a successful flush — so a failed run never leaves a truncated file. `add_triangle()` finds its edges through an `unordered_map` from undirected edge key to edge index (the same key `from_soup()` uses) instead of scanning all edges, and the full invariant check runs once at the end of `fill_small_holes()` rather than after every added triangle.
 

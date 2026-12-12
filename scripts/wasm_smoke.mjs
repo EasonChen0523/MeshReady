@@ -66,8 +66,8 @@ const imported = await import(pathToFileURL(path.join(staging, "meshready.js")).
 assert(typeof imported.default === "function", "meshready.js did not default-export a factory");
 const ready = await imported.default();
 
-function repair(bytes, filename, maxBoundaryEdges, removeFloating = false, fixNonManifold = false) {
-    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating, fixNonManifold);
+function repair(bytes, filename, maxBoundaryEdges, removeFloating = false, fixNonManifold = false, weldDuplicates = false) {
+    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating, fixNonManifold, weldDuplicates);
     assert(result && typeof result.ok === "boolean", "repairMesh returned no result");
     return result;
 }
@@ -93,6 +93,9 @@ assert(fill.largest_boundary_preserved === true, "largest boundary was not kept"
 // report "off" instead of the old "stub".
 assert(report.repairs.remove_small_components === "off", "component removal is not off by default");
 assert(report.repairs.fix_non_manifold === "off", "non-manifold repair is not off in WASM");
+assert(report.repairs.weld_duplicate_points === "off", "weld is not off by default");
+assert(report.diagnosis && report.diagnosis.duplicate_points, "diagnosis missing");
+assert(report.diagnosis.duplicate_points.epsilon === 0.0001, "diagnosis epsilon");
 const flags = addedFlags(filled.ply);
 assert(flags.length === 60, `flag count ${flags.length}`);
 assert(flags.slice(0, 57).every((flag) => flag === 0), "input faces were marked added");
@@ -220,6 +223,55 @@ assert(floatingRemovedReport.faces === 2, `floating removed faces ${floatingRemo
 assert(floatingRemovedReport.components === 1, `floating removed components ${floatingRemovedReport.components}`);
 const floatingFlags = addedFlags(floatingRemoved.ply);
 assert(floatingFlags.length === 2 && floatingFlags.every((flag) => flag === 0), "floating removal marked faces added");
+
+
+// Square split along a duplicated seam: vertices 4 and 5 duplicate 0 and
+// 2 exactly. Diagnosis always reports them; welding is opt-in, so without
+// the checkbox the seam (6 vertices, 2 components) survives, and with it
+// the square welds to 4 vertices and 1 component.
+function seamPly() {
+    const text = [
+        "ply",
+        "format ascii 1.0",
+        "element vertex 6",
+        "property float x",
+        "property float y",
+        "property float z",
+        "element face 2",
+        "property list uchar int vertex_indices",
+        "end_header",
+        "0 0 0",
+        "1 0 0",
+        "1 1 0",
+        "0 1 0",
+        "0 0 0",
+        "1 1 0",
+        "3 0 1 2",
+        "3 4 5 3",
+        "",
+    ].join("\n");
+    return new TextEncoder().encode(text);
+}
+const seamKept = repair(seamPly(), "seam.ply", 0);
+assert(seamKept.ok, seamKept.error || "seam kept repair failed");
+const seamKeptReport = JSON.parse(seamKept.reportJson);
+assert(seamKeptReport.vertices === 6, `seam kept vertices ${seamKeptReport.vertices}`);
+assert(seamKeptReport.components === 2, `seam kept components ${seamKeptReport.components}`);
+assert(seamKeptReport.diagnosis.duplicate_points.exact_duplicate_groups === 2, "seam exact groups");
+assert(seamKeptReport.diagnosis.duplicate_points.exact_duplicate_vertices === 2, "seam exact vertices");
+assert(seamKeptReport.repairs.weld_duplicate_points === "off", "seam weld is not off by default");
+const seamWelded = repair(seamPly(), "seam.ply", 0, false, false, true);
+assert(seamWelded.ok, seamWelded.error || "seam welded repair failed");
+const seamWeldedReport = JSON.parse(seamWelded.reportJson);
+const seamWeld = seamWeldedReport.repairs.weld_duplicate_points;
+assert(seamWeld.status === "applied", JSON.stringify(seamWeld));
+assert(seamWeld.vertices_merged === 2, `seam vertices_merged ${seamWeld.vertices_merged}`);
+assert(seamWeld.faces_removed === 0, `seam weld faces_removed ${seamWeld.faces_removed}`);
+assert(seamWeldedReport.vertices === 4, `seam welded vertices ${seamWeldedReport.vertices}`);
+assert(seamWeldedReport.components === 1, `seam welded components ${seamWeldedReport.components}`);
+assert(seamWeldedReport.faces === 2, `seam welded faces ${seamWeldedReport.faces}`);
+const seamFlags = addedFlags(seamWelded.ply);
+assert(seamFlags.length === 2 && seamFlags.every((flag) => flag === 0), "seam weld marked faces added");
 
 const triangle = repair(triangleStl(), "triangle.stl", 32);
 assert(triangle.ok, triangle.error || "triangle repair failed");

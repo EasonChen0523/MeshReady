@@ -269,6 +269,20 @@ function showReport(text, filename, extras = null) {
             addRow(list, label, String(data[key]));
         }
     }
+    const diagnosis = data.diagnosis && data.diagnosis.duplicate_points;
+    if (diagnosis && typeof diagnosis === "object") {
+        for (const [key, label] of [
+            ["exact_duplicate_groups", "Duplicate points (exact groups)"],
+            ["exact_duplicate_vertices", "Duplicate points (exact vertices)"],
+            ["near_duplicate_groups", "Duplicate points (near groups)"],
+            ["near_duplicate_vertices", "Duplicate points (near vertices)"],
+            ["epsilon", "Duplicate-point epsilon"],
+        ]) {
+            if (diagnosis[key] !== undefined) {
+                addRow(list, label, String(diagnosis[key]));
+            }
+        }
+    }
     const repairs = data.repairs;
     if (repairs && typeof repairs === "object") {
         const fill = repairs.fill_small_holes;
@@ -296,6 +310,20 @@ function showReport(text, filename, extras = null) {
                         .map((item) => `${item.edge_count} ${item.reason}`)
                         .join("; ");
                 addRow(list, "Skipped loops", summary);
+            }
+        }
+        const welded = repairs.weld_duplicate_points;
+        if (welded !== undefined) {
+            if (welded === "off" || typeof welded !== "object") {
+                addRow(list, "Weld duplicate points", String(welded));
+            } else {
+                addRow(list, "Weld duplicate points", String(welded.status || "applied"));
+                if (welded.vertices_merged !== undefined) {
+                    addRow(list, "Vertices merged", String(welded.vertices_merged));
+                }
+                if (welded.faces_removed !== undefined) {
+                    addRow(list, "Weld faces removed", String(welded.faces_removed));
+                }
             }
         }
         const removed = repairs.remove_small_components;
@@ -668,6 +696,7 @@ async function runRepair() {
     const started = performance.now();
     try {
         const copy = beforeSource.bytes.slice(0);
+        const weldDuplicates = document.querySelector("#weld-duplicates").checked;
         const removeFloating = document.querySelector("#remove-floating").checked;
         const fixNonManifold = document.querySelector("#fix-non-manifold").checked;
         const result = await callWorker({
@@ -675,6 +704,7 @@ async function runRepair() {
             bytes: copy,
             filename,
             maxBoundaryEdges,
+            weldDuplicates,
             removeFloating,
             fixNonManifold,
         }, [copy]);

@@ -2,6 +2,9 @@
 #include "meshready/repair.hpp"
 #include "meshready/report.hpp"
 
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -19,7 +22,8 @@ void print_usage(std::ostream& out) {
     out << "meshready: triangle mesh repair\n"
            "\n"
            "Usage:\n"
-           "  meshready <input> -o <output> [--remove-small-components <min_faces>]\n"
+           "  meshready <input> -o <output> [--weld-duplicates [epsilon]]\n"
+           "            [--remove-small-components <min_faces>]\n"
            "            [--keep-largest] [--fix-non-manifold]\n"
            "            [--fill-holes <max_boundary_edges>]\n"
            "            [--mark-added] [--report <report.json>] [--ascii]\n"
@@ -28,11 +32,28 @@ void print_usage(std::ostream& out) {
            "  meshready --version\n"
            "\n"
            "Reads an STL or PLY triangle mesh, repairs it, prints topology stats\n"
-           "for the mesh that is written, and writes that mesh. Repairs run in\n"
-           "this order: remove small components, fix non-manifold edges, then\n"
-           "fill small holes.\n"
+           "for the mesh that is written, and writes that mesh. A duplicate-\n"
+           "point diagnosis of the input mesh is always printed and recorded\n"
+           "in the report. Repairs run in this order: weld duplicate points,\n"
+           "remove small components, fix non-manifold edges, then fill small\n"
+           "holes.\n"
            "\n"
            "  -o, --output <path>              Output mesh path (.stl or .ply)\n"
+           "  --weld-duplicates [epsilon]      Merge vertices that share a\n"
+           "                                   position, or lie within epsilon\n"
+           "                                   (mesh units) of each other,\n"
+           "                                   before the other repairs. The\n"
+           "                                   optional epsilon defaults to\n"
+           "                                   0.0001; 0 merges exact duplicates\n"
+           "                                   only. Faces collapsed by the\n"
+           "                                   weld are dropped. Off unless\n"
+           "                                   this flag is set, because PLY\n"
+           "                                   seams duplicate vertices on\n"
+           "                                   purpose (UV or normal splits)\n"
+           "                                   and welding destroys the split.\n"
+           "                                   The duplicate-point diagnosis\n"
+           "                                   is printed either way and never\n"
+           "                                   modifies the mesh.\n"
            "  --remove-small-components <min_faces>\n"
            "                                   Remove every connected component\n"
            "                                   with fewer than this many faces.\n"
@@ -104,7 +125,10 @@ void print_usage(std::ostream& out) {
            "  -h, --help                       Show this help\n"
            "\n"
            "The output format follows the output extension. STL vertices that share\n"
-           "an exact position are welded. PLY vertex indices are kept as stored.\n"
+           "an exact position are welded on load, so the diagnosis normally\n"
+           "reports zero exact duplicates for STL input; near-duplicates within\n"
+           "epsilon are still reported. PLY vertex indices are kept as stored,\n"
+           "including intentional seams, unless --weld-duplicates merges them.\n"
            "Binary output stores coordinates as float32 unless --double is used\n"
            "for binary PLY. Re-running the tool on its own binary output therefore\n"
            "loses precision from a double-precision input unless --ascii or\n"
@@ -144,6 +168,38 @@ int require_non_negative_int(const std::vector<std::string>& args, std::size_t& 
         }
     }
     return static_cast<int>(value);
+}
+
+// True when the token is entirely a non-negative decimal number, so it can
+// be the optional epsilon after --weld-duplicates. A file name such as
+// "in.ply" or "123.ply" is not consumed; a negative value starts with '-'
+// and is left for the unknown-option error, like other flag values.
+bool looks_like_epsilon(const std::string& text) {
+    if (text.empty() || (text[0] != '.' && (text[0] < '0' || text[0] > '9'))) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    return end != text.c_str() && *end == '\0' && std::isfinite(value) && value >= 0;
+}
+
+double parse_epsilon(const std::string& text) {
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0' || !std::isfinite(value) || value < 0) {
+        throw std::runtime_error("--weld-duplicates expects a non-negative epsilon");
+    }
+    return value;
+}
+
+// Shortest round-trip decimal, matching the JSON report's epsilon format.
+std::string format_epsilon(double value) {
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    if (result.ec == std::errc()) {
+        return std::string(buffer, result.ptr);
+    }
+    return std::to_string(value);
 }
 
 // True when two paths name the same file: equivalent() when both exist
@@ -195,6 +251,8 @@ int run(int argc, char** argv) {
     bool double_precision = false;
     bool fill_holes = false;
     bool mark_added = false;
+    bool weld_duplicates = false;
+    double weld_epsilon = meshready::kDefaultDuplicateEpsilon;
     bool remove_small = false;
     bool keep_largest = false;
     bool fix_non_manifold = false;
@@ -204,6 +262,7 @@ int run(int argc, char** argv) {
     bool saw_report = false;
     bool saw_fill = false;
     bool saw_mark = false;
+    bool saw_weld = false;
     bool saw_remove = false;
     bool saw_keep_largest = false;
     bool saw_fix = false;
@@ -258,6 +317,18 @@ int run(int argc, char** argv) {
             }
             mark_added = true;
             saw_mark = true;
+            continue;
+        }
+        if (arg == "--weld-duplicates") {
+            if (saw_weld) {
+                throw std::runtime_error("weld-duplicates given more than once");
+            }
+            weld_duplicates = true;
+            saw_weld = true;
+            if (index + 1 < args.size() && looks_like_epsilon(args[index + 1])) {
+                ++index;
+                weld_epsilon = parse_epsilon(args[index]);
+            }
             continue;
         }
         if (arg == "--remove-small-components") {
@@ -341,13 +412,25 @@ int run(int argc, char** argv) {
                      "keep full precision\n";
     }
     meshready::HalfedgeMesh mesh = loaded.mesh;
-    // Repairs run in order: remove small components, fix non-manifold
-    // edges, fill small holes. Removal deletes faces and rebuilds the mesh,
+    // Duplicate-point diagnosis is read-only and always runs on the mesh as
+    // loaded, at the weld epsilon when welding so the counts predict the
+    // weld, otherwise at the default epsilon. STL exact duplicates were
+    // already welded on load; PLY seams show up here.
+    const meshready::DuplicatePointDiagnosis diagnosis =
+        meshready::diagnose_duplicate_points(mesh, weld_epsilon);
+    // Repairs run in order: weld duplicate points, remove small components,
+    // fix non-manifold edges, fill small holes. Welding first means a seam
+    // that looked like two components becomes one before removal counts
+    // components. Removal deletes faces and rebuilds the mesh,
     // so the face count must be captured after removal and before filling:
     // hole filling only appends faces, so indices below this count are the
     // faces that survived removal and anything after them was added by this
     // run. Capturing the count before removal would mislabel faces after
     // removal renumbered them.
+    meshready::RepairReport weld_report;
+    if (weld_duplicates) {
+        weld_report = meshready::weld_duplicate_points(mesh, weld_epsilon);
+    }
     meshready::RepairReport remove_report;
     if (remove_small) {
         remove_report = meshready::remove_small_components(mesh, min_faces, keep_largest);
@@ -374,6 +457,19 @@ int run(int argc, char** argv) {
     std::cout << "components: " << stats.components << "\n";
     std::cout << "non_manifold_edges: " << stats.non_manifold_edges << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
+    std::cout << "duplicate_points_epsilon: " << format_epsilon(diagnosis.epsilon) << "\n";
+    std::cout << "duplicate_points_exact_groups: " << diagnosis.exact_duplicate_groups << "\n";
+    std::cout << "duplicate_points_exact_vertices: " << diagnosis.exact_duplicate_vertices
+              << "\n";
+    std::cout << "duplicate_points_near_groups: " << diagnosis.near_duplicate_groups << "\n";
+    std::cout << "duplicate_points_near_vertices: " << diagnosis.near_duplicate_vertices << "\n";
+    if (!weld_duplicates) {
+        std::cout << "weld_duplicate_points: off\n";
+    } else {
+        std::cout << "weld_duplicate_points: applied\n";
+        std::cout << "weld_vertices_merged: " << weld_report.vertices_merged << "\n";
+        std::cout << "weld_faces_removed: " << weld_report.faces_removed << "\n";
+    }
     if (!remove_small) {
         std::cout << "remove_small_components: off\n";
     } else {
@@ -441,6 +537,9 @@ int run(int argc, char** argv) {
         report.output_format = meshready::to_string(output_format);
         report.stats = stats;
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
+        report.diagnosis = diagnosis;
+        report.weld_duplicate_points_applied = weld_duplicates;
+        report.weld_duplicate_points = weld_report;
         report.fill_holes_applied = fill_holes;
         report.fill_holes = fill_report;
         report.remove_small_components_applied = remove_small;

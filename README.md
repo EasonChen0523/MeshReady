@@ -6,12 +6,14 @@ MeshReady is a command-line tool for repairing triangle meshes stored as STL or 
 
 The repair pipeline runs in this order:
 
+- diagnose duplicate points (always, read-only)
+- weld duplicate points (optional)
 - remove noise (small connected components)
 - fix non-manifold edges
 - fill small holes
 - write a repair report
 
-This version loads a mesh, can remove small components, fix non-manifold edges, and fill small holes, prints topology statistics for the mesh it writes, and writes that mesh. The optional JSON report records the statistics and, for each repair pass, whether it was `off` or `applied` with its result counts. Component removal is `off` unless `--remove-small-components` is set, non-manifold repair is `off` unless `--fix-non-manifold` is set, and hole filling is `off` unless `--fill-holes` is set. The WebAssembly viewer differs from the CLI defaults: it always fills holes and always writes the `added` property, with optional remove-floating and fix-non-manifold checkboxes, and its output is always binary PLY with float32 coordinates (see "In-browser repair build").
+This version loads a mesh, can weld duplicate points, remove small components, fix non-manifold edges, and fill small holes, prints topology statistics for the mesh it writes, and writes that mesh. The optional JSON report records the statistics, a `diagnosis` section describing the input mesh as loaded, and, for each repair pass, whether it was `off` or `applied` with its result counts. Welding is `off` unless `--weld-duplicates` is set, component removal is `off` unless `--remove-small-components` is set, non-manifold repair is `off` unless `--fix-non-manifold` is set, and hole filling is `off` unless `--fill-holes` is set. The WebAssembly viewer differs from the CLI defaults: it always fills holes and always writes the `added` property, with optional weld-duplicate-points, remove-floating and fix-non-manifold checkboxes, and its output is always binary PLY with float32 coordinates (see "In-browser repair build").
 
 Output is written atomically: the mesh and the report are each written to a temporary file in the same directory and renamed over the destination, so a failure leaves the previous file untouched. The output and report paths must differ from the input path (and from each other), and both parent directories must exist; the tool refuses to run otherwise, before reading or repairing anything.
 
@@ -56,11 +58,16 @@ meshready input.stl -o output.stl
 meshready input.ply -o output.ply --ascii
 meshready input.stl -o output.stl --report report.json
 meshready input.stl -o output.stl --fill-holes 32 --report report.json
+meshready input.ply -o output.ply --weld-duplicates --report report.json
 meshready input.ply -o output.ply --remove-small-components 2 --report report.json
 meshready before.ply -o after.ply --fill-holes 32 --mark-added --ascii --report report.json
 meshready input.ply -o output.ply --double
 meshready --version
 ```
+
+Duplicate points are always diagnosed, whether or not they are welded: the CLI prints `duplicate_points_exact_groups` / `duplicate_points_exact_vertices` (positions shared by two or more vertices, and the redundant vertices beyond the first at each) and the `near` equivalents for vertices within epsilon of a distinct position, and the JSON report records them under `diagnosis.duplicate_points` with the epsilon used. Diagnosis describes the mesh as loaded and never modifies it. STL import already welds exact positions, so STL input normally reports zero exact duplicates while near-duplicates are still reported; PLY indices are kept as stored, so PLY seams and duplicated scan points show up in the diagnosis.
+
+`--weld-duplicates [epsilon]` merges vertices that share a position or lie within `epsilon` mesh units of each other, before the other repairs, and drops faces the weld collapses. The epsilon defaults to `0.0001` (0.1 micrometres if the mesh is in millimetres, as intraoral scans normally are: far below scan accuracy, above float32 quantization at scan coordinates); `0` merges exact duplicates only, and a larger value such as `0.001` also closes small scanner-stitching gaps. Each cluster keeps its lowest-index vertex position. Welding is off by default because duplicated vertices are sometimes intentional: a PLY seam keeps two vertices at one position for UV or normal splits, and welding destroys that split. Only weld when the duplicates are scan noise.
 
 `--fill-holes` is off by default. `32` fills holes of up to 32 boundary edges and leaves longer boundaries unchanged.
 
@@ -79,7 +86,7 @@ Binary is the default output. `--ascii` writes the text variant. The format fami
 
 A flag value that starts with `-` is treated as a missing value, so a path that starts with a dash must be written with a leading `./` (for example `./-input.stl`).
 
-STL has no vertex indices. On load, corners that share an exact position are welded so triangles become one connected mesh. PLY indices are kept as they are stored, including seams where two vertices share a position on purpose.
+STL has no vertex indices. On load, corners that share an exact position are welded so triangles become one connected mesh. PLY indices are kept as they are stored, including seams where two vertices share a position on purpose; `--weld-duplicates` merges those only when asked.
 
 ## Viewer
 
@@ -98,7 +105,7 @@ Open the URL the server prints. Load demo shows a synthetic grid patch with two 
 
 Boundary edges are edges used by one triangle. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
 
-Repair runs on the Before mesh. Set the max hole boundary (default 32), optionally tick Remove floating (keep only the largest component) and/or Fix non-manifold (split vertices along non-manifold edges before filling), and click Repair. Unlike the CLI, where every repair pass is off unless its flag is set, the viewer always fills holes and always marks added faces; see "In-browser repair build" for the exact differences. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker, and Cancel repair stops it by terminating the worker and starting fresh on the next repair. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
+Repair runs on the Before mesh. Set the max hole boundary (default 32), optionally tick Weld duplicate points (merge vertices within 0.0001 units before the other repairs; off by default because PLY seams duplicate vertices on purpose), Remove floating (keep only the largest component) and/or Fix non-manifold (split vertices along non-manifold edges before filling), and click Repair. The report panel always shows the duplicate-point diagnosis of the input. Unlike the CLI, where every repair pass is off unless its flag is set, the viewer always fills holes and always marks added faces; see "In-browser repair build" for the exact differences. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker, and Cancel repair stops it by terminating the worker and starting fresh on the next repair. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
 
 `.github/workflows/pages.yml` builds that module and deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
 
@@ -118,11 +125,12 @@ The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the by
 
 - Hole filling always runs (the CLI's `--fill-holes` is off unless set), using the viewer's max-hole-boundary value.
 - The per-face `added` property is always written (the CLI writes it only with `--mark-added`).
+- Weld duplicate points is optional: when ticked, vertices within the default epsilon (0.0001 units) merge before the other passes (the CLI's `--weld-duplicates` with no epsilon value); when unticked, no welding runs and the report says `"off"` for it. The duplicate-point diagnosis always runs and is recorded either way.
 - Remove floating is optional: when ticked, only the largest component is kept before filling (the CLI equivalent is `--remove-small-components <n> --keep-largest`); when unticked, no component removal runs and the report says `"off"` for it.
 - Fix non-manifold is optional: when ticked, vertices are split along non-manifold edges before filling (the CLI's `--fix-non-manifold`); when unticked, the report says `"off"` for it.
 - Output is always binary little-endian PLY with float32 coordinates. There is no ASCII or `--double` option in the browser, so repairing a double-precision PLY input in the viewer downcasts coordinates to float32; use the CLI with `--double` or `--ascii` to keep full precision.
 
-When both checkboxes are ticked, the passes run in the CLI's order: remove floating, fix non-manifold, then fill holes.
+When several checkboxes are ticked, the passes run in the CLI's order: weld duplicate points, remove floating, fix non-manifold, then fill holes.
 
 Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file into Before parses it in a separate worker, so the page stays responsive, and building the on-screen buffers can pause the view briefly when the result arrives. Files over 100 MB ask for confirmation before loading, and in-browser repair refuses them outright with a clear error (use the command-line tool for those). The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 32 unless a hole is actually that long. The maximum accepted value is 512, and loops longer than that are skipped. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
 

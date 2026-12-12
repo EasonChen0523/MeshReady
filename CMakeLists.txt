@@ -246,6 +246,40 @@ function(meshready_cli_negative name mode output)
             -P ${CMAKE_SOURCE_DIR}/tests/cli_negative.cmake)
 endfunction()
 
+add_test(
+  NAME cli_weld_duplicates_seam
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_welded.ply
+          --weld-duplicates
+          --report ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_report.json)
+set_tests_properties(cli_weld_duplicates_seam PROPERTIES PASS_REGULAR_EXPRESSION
+  "duplicate_points_exact_groups: 2;weld_vertices_merged: 2;vertices: 4;components: 1")
+
+add_test(
+  NAME cli_duplicate_diagnosis_without_weld
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_kept.ply)
+set_tests_properties(cli_duplicate_diagnosis_without_weld PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "duplicate_points_exact_vertices: 2;weld_duplicate_points: off;vertices: 6;components: 2")
+
+add_test(
+  NAME cli_weld_duplicates_exact_only
+  COMMAND meshready
+          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_exact.ply
+          --weld-duplicates 0)
+set_tests_properties(cli_weld_duplicates_exact_only PROPERTIES
+  PASS_REGULAR_EXPRESSION "weld_vertices_merged: 2;vertices: 4")
+
+add_test(
+  NAME cli_help_weld_duplicates
+  COMMAND meshready --help)
+set_tests_properties(cli_help_weld_duplicates PROPERTIES
+  PASS_REGULAR_EXPRESSION "--weld-duplicates")
+
 meshready_cli_negative(cli_unknown_flag unknown_flag cli_unknown_flag_out.stl)
 meshready_cli_negative(cli_duplicate_ascii duplicate_ascii cli_duplicate_ascii_out.stl)
 meshready_cli_negative(cli_duplicate_double duplicate_double cli_duplicate_double_out.ply)
@@ -255,6 +289,8 @@ meshready_cli_negative(cli_fill_holes_non_numeric fill_holes_non_numeric cli_fil
 meshready_cli_negative(cli_nonexistent_input nonexistent_input cli_nonexistent_out.stl)
 meshready_cli_negative(cli_bad_output_extension bad_output_extension cli_bad_extension_out.obj)
 meshready_cli_negative(cli_version version cli_version_unused.stl)
+meshready_cli_negative(cli_duplicate_weld duplicate_weld cli_duplicate_weld_out.ply)
+meshready_cli_negative(cli_weld_negative_epsilon weld_negative_epsilon cli_weld_negative_out.ply)
 
 # Optional libFuzzer target for the mesh parsers (see fuzz/README.md). Off
 # by default; requires Clang. The core library is instrumented too, so the
