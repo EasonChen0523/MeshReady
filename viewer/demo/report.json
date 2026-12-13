@@ -9,8 +9,56 @@
   "boundary_loops": 1,
   "components": 1,
   "non_manifold_edges": 0,
+  "boundary_edges": 22,
+  "closed_shell": false,
   "degenerate_faces_skipped": 0,
+  "checklist": {
+    "before": {
+      "vertices": 42,
+      "faces": 57,
+      "edges": 100,
+      "boundary_loops": 3,
+      "boundary_edges": 29,
+      "components": 1,
+      "non_manifold_edges": 0,
+      "closed_shell": false,
+      "duplicate_points": {
+        "epsilon": 0.0001,
+        "exact_duplicate_groups": 0,
+        "exact_duplicate_vertices": 0,
+        "near_duplicate_groups": 0,
+        "near_duplicate_vertices": 0
+      }
+    },
+    "after": {
+      "vertices": 42,
+      "faces": 60,
+      "edges": 101,
+      "boundary_loops": 1,
+      "boundary_edges": 22,
+      "components": 1,
+      "non_manifold_edges": 0,
+      "closed_shell": false,
+      "duplicate_points": {
+        "epsilon": 0.0001,
+        "exact_duplicate_groups": 0,
+        "exact_duplicate_vertices": 0,
+        "near_duplicate_groups": 0,
+        "near_duplicate_vertices": 0
+      }
+    }
+  },
+  "diagnosis": {
+    "duplicate_points": {
+      "epsilon": 0.0001,
+      "exact_duplicate_groups": 0,
+      "exact_duplicate_vertices": 0,
+      "near_duplicate_groups": 0,
+      "near_duplicate_vertices": 0
+    }
+  },
   "repairs": {
+    "weld_duplicate_points": "off",
     "fill_small_holes": {
       "status": "applied",
       "max_boundary_edges": 8,
@@ -21,10 +69,13 @@
       "vertices_added": 0,
       "largest_boundary_preserved": true,
       "skipped": [
-        {"edge_count": 22, "reason": "largest boundary preserved"}
+        {
+          "edge_count": 22,
+          "reason": "largest boundary preserved"
+        }
       ]
     },
-    "remove_small_components": "stub",
-    "fix_non_manifold": "stub"
+    "remove_small_components": "off",
+    "fix_non_manifold": "off"
   }
 }

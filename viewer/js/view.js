@@ -5,6 +5,9 @@ const VIEW_BACKGROUND = 0x141a22;
 const MESH_COLOR = 0xd5dde6;
 const ADDED_COLOR = 0xe3a008;
 const BOUNDARY_COLOR = 0xff4d6d;
+// Pink/magenta for non-manifold edges (shared by 3+ faces, or two faces
+// in the same direction), distinct from the red boundary/open edges.
+const NON_MANIFOLD_COLOR = 0xff4dff;
 
 function geometryFrom(positions, indices) {
     const geometry = new THREE.BufferGeometry();
@@ -123,6 +126,11 @@ export function createViewport(canvas) {
         depthTest: true,
         depthWrite: false,
     });
+    const nonManifoldLineMaterial = new THREE.LineBasicMaterial({
+        color: NON_MANIFOLD_COLOR,
+        depthTest: true,
+        depthWrite: false,
+    });
 
     let lastWidth = 0;
     let lastHeight = 0;
@@ -132,6 +140,8 @@ export function createViewport(canvas) {
     let addedMesh = null;
     let boundaryLines = null;
     let boundaryPoints = null;
+    let nonManifoldLines = null;
+    let nonManifoldPoints = null;
     let box = new THREE.Box3();
     const display = {
         wireframe: false,
@@ -153,10 +163,14 @@ export function createViewport(canvas) {
         disposeObject(addedMesh);
         disposeObject(boundaryLines);
         disposeObject(boundaryPoints);
+        disposeObject(nonManifoldLines);
+        disposeObject(nonManifoldPoints);
         baseMesh = null;
         addedMesh = null;
         boundaryLines = null;
         boundaryPoints = null;
+        nonManifoldLines = null;
+        nonManifoldPoints = null;
         box.makeEmpty();
         if (!payload || payload.positions.length === 0 || payload.indices.length === 0) {
             return;
@@ -199,6 +213,27 @@ export function createViewport(canvas) {
             boundaryPoints.visible = display.showBoundary;
             scene.add(boundaryPoints);
         }
+        if (payload.nonManifold && payload.nonManifold.length > 0) {
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.BufferAttribute(payload.nonManifold, 3));
+            nonManifoldLines = new THREE.LineSegments(geometry, nonManifoldLineMaterial);
+            nonManifoldLines.renderOrder = 4;
+            nonManifoldLines.visible = display.showBoundary;
+            scene.add(nonManifoldLines);
+            const pointsGeometry = new THREE.BufferGeometry();
+            pointsGeometry.setAttribute("position",
+                new THREE.BufferAttribute(payload.nonManifold, 3));
+            nonManifoldPoints = new THREE.Points(pointsGeometry, new THREE.PointsMaterial({
+                color: NON_MANIFOLD_COLOR,
+                size: 5,
+                sizeAttenuation: false,
+                depthTest: true,
+                depthWrite: false,
+            }));
+            nonManifoldPoints.renderOrder = 5;
+            nonManifoldPoints.visible = display.showBoundary;
+            scene.add(nonManifoldPoints);
+        }
     }
 
     function applyDisplay() {
@@ -212,6 +247,12 @@ export function createViewport(canvas) {
         }
         if (boundaryPoints) {
             boundaryPoints.visible = display.showBoundary;
+        }
+        if (nonManifoldLines) {
+            nonManifoldLines.visible = display.showBoundary;
+        }
+        if (nonManifoldPoints) {
+            nonManifoldPoints.visible = display.showBoundary;
         }
     }
 

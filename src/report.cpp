@@ -64,6 +64,33 @@ std::string format_double(double value) {
     return out.str();
 }
 
+
+// One side (before or after) of the checklist: topology counts, the
+// duplicate-point diagnosis for that side, and the closed-shell flag.
+// Closed shell means faces > 0, no boundary loops, no non-manifold
+// edges; an open intraoral scan is expected to report false here.
+void write_checklist_side(std::ostringstream& out, const char* name, const MeshStats& stats,
+                          const DuplicatePointDiagnosis& diagnosis, bool last) {
+    out << "    \"" << name << "\": {\n";
+    out << "      \"vertices\": " << stats.vertices << ",\n";
+    out << "      \"faces\": " << stats.faces << ",\n";
+    out << "      \"edges\": " << stats.edges << ",\n";
+    out << "      \"boundary_loops\": " << stats.boundary_loops << ",\n";
+    out << "      \"boundary_edges\": " << stats.boundary_edges << ",\n";
+    out << "      \"components\": " << stats.components << ",\n";
+    out << "      \"non_manifold_edges\": " << stats.non_manifold_edges << ",\n";
+    out << "      \"closed_shell\": " << (is_closed_shell(stats) ? "true" : "false") << ",\n";
+    out << "      \"duplicate_points\": {\n";
+    out << "        \"epsilon\": " << format_double(diagnosis.epsilon) << ",\n";
+    out << "        \"exact_duplicate_groups\": " << diagnosis.exact_duplicate_groups << ",\n";
+    out << "        \"exact_duplicate_vertices\": " << diagnosis.exact_duplicate_vertices
+        << ",\n";
+    out << "        \"near_duplicate_groups\": " << diagnosis.near_duplicate_groups << ",\n";
+    out << "        \"near_duplicate_vertices\": " << diagnosis.near_duplicate_vertices << "\n";
+    out << "      }\n";
+    out << "    }" << (last ? "\n" : ",\n");
+}
+
 }  // namespace
 
 std::string stats_report_json(const StatsReport& report) {
@@ -79,7 +106,16 @@ std::string stats_report_json(const StatsReport& report) {
     out << "  \"boundary_loops\": " << report.stats.boundary_loops << ",\n";
     out << "  \"components\": " << report.stats.components << ",\n";
     out << "  \"non_manifold_edges\": " << report.stats.non_manifold_edges << ",\n";
+    out << "  \"boundary_edges\": " << report.stats.boundary_edges << ",\n";
+    out << "  \"closed_shell\": " << (is_closed_shell(report.stats) ? "true" : "false")
+        << ",\n";
     out << "  \"degenerate_faces_skipped\": " << report.degenerate_faces_skipped << ",\n";
+    if (report.has_checklist) {
+        out << "  \"checklist\": {\n";
+        write_checklist_side(out, "before", report.input_stats, report.diagnosis, false);
+        write_checklist_side(out, "after", report.stats, report.diagnosis_after, true);
+        out << "  },\n";
+    }
     out << "  \"diagnosis\": {\n";
     out << "    \"duplicate_points\": {\n";
     out << "      \"epsilon\": " << format_double(report.diagnosis.epsilon) << ",\n";

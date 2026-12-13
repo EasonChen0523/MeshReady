@@ -18,7 +18,7 @@ function assert(condition, message) {
     }
 }
 
-const { MAX_MESH_BYTES, parseMesh, boundaryEdges } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
+const { MAX_MESH_BYTES, MAX_PROBLEM_EDGE_SEGMENTS, parseMesh, boundaryEdges, problemEdges } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
 assert(MAX_MESH_BYTES === 100 * 1024 * 1024, `MAX_MESH_BYTES is ${MAX_MESH_BYTES}`);
 
 const indexHtml = readFileSync(path.join(viewer, "index.html"), "utf-8");
@@ -31,6 +31,9 @@ assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self"
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
 assert(indexHtml.includes('id="fix-non-manifold"'), "index.html has no fix-non-manifold checkbox");
 assert(indexHtml.includes('id="weld-duplicates"'), "index.html has no weld-duplicates checkbox");
+assert(indexHtml.includes("Boundary / open"), "index.html legend has no boundary entry");
+assert(indexHtml.includes("Non-manifold"), "index.html legend has no non-manifold entry");
+assert(indexHtml.includes("swatch non-manifold"), "index.html legend has no pink swatch");
 assert(indexHtml.includes("Repair module loads on first Repair."), "index.html does not note lazy repair loading");
 
 const mainJs = readFileSync(path.join(viewer, "js/main.js"), "utf-8");
@@ -43,6 +46,9 @@ assert(mainJs.includes("fixNonManifold"), "main.js does not pass fixNonManifold"
 assert(mainJs.includes("weldDuplicates"), "main.js does not pass weldDuplicates");
 assert(!mainJs.includes("probeRepair"), "main.js still probes/loads repair on page load");
 assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty flag");
+assert(mainJs.includes("renderChecklist"), "main.js has no before/after checklist");
+assert(mainJs.includes("Closed shell:"), "main.js has no closed-shell status");
+assert(mainJs.includes("open intraoral scan"), "main.js closed-shell note missing");
 
 const repairWorkerJs = readFileSync(path.join(viewer, "js/repair-worker.js"), "utf-8");
 assert(repairWorkerJs.includes("MAX_MESH_BYTES"), "repair worker does not check the size limit");
@@ -80,6 +86,7 @@ await worker.terminate();
 assert(mesh.positions.length / 3 === 42, `demo vertices ${mesh.positions.length / 3}`);
 assert(mesh.indices.length / 3 === 57, `demo faces ${mesh.indices.length / 3}`);
 assert(mesh.boundaryCount === 29, `demo boundary edges ${mesh.boundaryCount}`);
+assert(mesh.nonManifoldCount === 0, `demo non-manifold edges ${mesh.nonManifoldCount}`);
 assert(mesh.formatLabel === "PLY ASCII", `demo format ${mesh.formatLabel}`);
 
 // Duplicate x/y/z vertex properties and trailing extra data are rejected
@@ -110,6 +117,27 @@ const fanBoundary = boundaryEdges(
     new Uint32Array([0, 1, 2, 1, 0, 3, 0, 1, 4]),
 );
 assert(fanBoundary.count === 6, `fan boundary edges ${fanBoundary.count}`);
+
+// Problem edges: the 3-face fan's shared edge is non-manifold (pink),
+// its 6 outer edges are boundary (red); a same-direction pair counts as
+// non-manifold too, matching the C++ definition.
+assert(MAX_PROBLEM_EDGE_SEGMENTS === 200000, `segment cap ${MAX_PROBLEM_EDGE_SEGMENTS}`);
+const fanProblem = problemEdges(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1]),
+    new Uint32Array([0, 1, 2, 1, 0, 3, 0, 1, 4]),
+);
+assert(fanProblem.boundaryCount === 6, `fan problem boundary ${fanProblem.boundaryCount}`);
+assert(fanProblem.nonManifoldCount === 1, `fan non-manifold ${fanProblem.nonManifoldCount}`);
+assert(fanProblem.nonManifold.length === 6, "fan pink segment is not one segment");
+assert(fanProblem.nonManifold[0] === 0 && fanProblem.nonManifold[3] === 1,
+    "fan pink segment endpoints");
+assert(!fanProblem.boundaryTruncated && !fanProblem.nonManifoldTruncated, "fan truncated");
+const sameDirection = problemEdges(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    new Uint32Array([0, 1, 2, 0, 1, 3]),
+);
+assert(sameDirection.nonManifoldCount === 1, `same-direction non-manifold ${sameDirection.nonManifoldCount}`);
+assert(sameDirection.boundaryCount === 4, `same-direction boundary ${sameDirection.boundaryCount}`);
 
 console.log("viewer smoke ok");
 console.log(`demo vertices=42 faces=57 boundary_edges=${mesh.boundaryCount} limit_bytes=${MAX_MESH_BYTES}`);

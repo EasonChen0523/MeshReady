@@ -418,6 +418,8 @@ int run(int argc, char** argv) {
     // already welded on load; PLY seams show up here.
     const meshready::DuplicatePointDiagnosis diagnosis =
         meshready::diagnose_duplicate_points(mesh, weld_epsilon);
+    // Before side of the report checklist, captured before any pass runs.
+    const meshready::MeshStats input_stats = mesh.stats();
     // Repairs run in order: weld duplicate points, remove small components,
     // fix non-manifold edges, fill small holes. Welding first means a seam
     // that looked like two components becomes one before removal counts
@@ -449,6 +451,10 @@ int run(int argc, char** argv) {
     }
 
     const meshready::MeshStats stats = mesh.stats();
+    // After side of the checklist diagnosis, at the same epsilon so the
+    // before/after duplicate counts are comparable.
+    const meshready::DuplicatePointDiagnosis diagnosis_after =
+        meshready::diagnose_duplicate_points(mesh, weld_epsilon);
     std::cout << "input_format: " << meshready::to_string(loaded.format) << "\n";
     std::cout << "vertices: " << stats.vertices << "\n";
     std::cout << "faces: " << stats.faces << "\n";
@@ -456,6 +462,11 @@ int run(int argc, char** argv) {
     std::cout << "boundary_loops: " << stats.boundary_loops << "\n";
     std::cout << "components: " << stats.components << "\n";
     std::cout << "non_manifold_edges: " << stats.non_manifold_edges << "\n";
+    std::cout << "boundary_edges: " << stats.boundary_edges << "\n";
+    // Closed shell = faces, no boundary loops, no non-manifold edges. An
+    // open intraoral scan normally prints "no" here; that is expected,
+    // not a defect, because the largest true boundary is preserved.
+    std::cout << "closed_shell: " << (meshready::is_closed_shell(stats) ? "yes" : "no") << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
     std::cout << "duplicate_points_epsilon: " << format_epsilon(diagnosis.epsilon) << "\n";
     std::cout << "duplicate_points_exact_groups: " << diagnosis.exact_duplicate_groups << "\n";
@@ -538,6 +549,9 @@ int run(int argc, char** argv) {
         report.stats = stats;
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
         report.diagnosis = diagnosis;
+        report.has_checklist = true;
+        report.input_stats = input_stats;
+        report.diagnosis_after = diagnosis_after;
         report.weld_duplicate_points_applied = weld_duplicates;
         report.weld_duplicate_points = weld_report;
         report.fill_holes_applied = fill_holes;

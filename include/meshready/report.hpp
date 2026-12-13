@@ -10,6 +10,13 @@ namespace meshready {
 // JSON stats report. The diagnosis describes the input mesh as loaded,
 // before any repair pass runs. Each repair pass is recorded when its
 // *_applied flag is set; otherwise the report says "off" for that pass.
+//
+// When has_checklist is set, the JSON also carries a "checklist" section
+// with the same counts before and after repair (input_stats/diagnosis
+// versus stats/diagnosis_after, each with its closed_shell flag), which
+// the viewer renders as its before/after health-check table. The CLI and
+// the WebAssembly entry point always set it; the top-level counts keep
+// describing the output mesh either way.
 struct StatsReport {
     std::string input_path;
     std::string output_path;
@@ -18,6 +25,9 @@ struct StatsReport {
     MeshStats stats;
     int degenerate_faces_skipped = 0;
     DuplicatePointDiagnosis diagnosis;
+    bool has_checklist = false;
+    MeshStats input_stats;
+    DuplicatePointDiagnosis diagnosis_after;
     bool weld_duplicate_points_applied = false;
     RepairReport weld_duplicate_points;
     bool fill_holes_applied = false;

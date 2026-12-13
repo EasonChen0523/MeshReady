@@ -126,6 +126,44 @@ void test_nonmanifold() {
     }
 }
 
+void test_nonmanifold_edge_segments_and_closed_shell() {
+    // The fan's shared edge 0-1 is the one pink segment, with the exact
+    // endpoint positions and its incident-face count.
+    const HalfedgeMesh fan = HalfedgeMesh::from_soup(make_nonmanifold_fan(), false);
+    const auto segments = fan.non_manifold_edge_segments();
+    EXPECT_EQ(segments.size(), std::size_t{1});
+    if (!segments.empty()) {
+        EXPECT(segments[0].a == Vec3({0, 0, 0}));
+        EXPECT(segments[0].b == Vec3({1, 0, 0}));
+        EXPECT_EQ(segments[0].face_count, 3);
+    }
+    // The cap stops the drawn list without changing the exact count;
+    // zero and negative caps draw nothing.
+    EXPECT(fan.non_manifold_edge_segments(0).empty());
+    EXPECT(fan.non_manifold_edge_segments(-5).empty());
+    EXPECT_EQ(fan.non_manifold_edge_count(), 1);
+    EXPECT_EQ(fan.stats().boundary_edges, 6);
+
+    // A same-direction pair is non-manifold too, so it is extracted.
+    const HalfedgeMesh same_direction = HalfedgeMesh::from_soup(make_same_direction_pair(), false);
+    const auto paired_segments = same_direction.non_manifold_edge_segments();
+    EXPECT_EQ(paired_segments.size(), std::size_t{1});
+    if (!paired_segments.empty()) {
+        EXPECT_EQ(paired_segments[0].face_count, 2);
+    }
+
+    // Closed shell: faces, no boundary loops, no non-manifold edges.
+    const HalfedgeMesh tetra = HalfedgeMesh::from_soup(make_tetrahedron(), false);
+    EXPECT(meshready::is_closed_shell(tetra.stats()));
+    EXPECT(tetra.non_manifold_edge_segments().empty());
+    EXPECT_EQ(tetra.stats().boundary_edges, 0);
+    const HalfedgeMesh triangle = HalfedgeMesh::from_soup(make_single_triangle(), false);
+    EXPECT(!meshready::is_closed_shell(triangle.stats()));
+    EXPECT(!meshready::is_closed_shell(fan.stats()));
+    const HalfedgeMesh empty = HalfedgeMesh::from_soup(TriangleSoup{}, false);
+    EXPECT(!meshready::is_closed_shell(empty.stats()));
+}
+
 void test_weld() {
     const TriangleSoup tetra = make_tetrahedron();
     TriangleSoup duplicated;
@@ -589,6 +627,9 @@ void test_duplicate_points_report_json() {
     stats.weld_duplicate_points_applied = true;
     stats.weld_duplicate_points = meshready::weld_duplicate_points(mesh, 0);
     stats.stats = mesh.stats();
+    stats.has_checklist = true;
+    stats.input_stats = HalfedgeMesh::from_soup(make_seam_square(), false).stats();
+    stats.diagnosis_after = meshready::diagnose_duplicate_points(mesh);
     const std::string text = meshready::stats_report_json(stats);
     EXPECT(text.find("\"diagnosis\": {") != std::string::npos);
     EXPECT(text.find("\"exact_duplicate_groups\": 2") != std::string::npos);
@@ -600,6 +641,16 @@ void test_duplicate_points_report_json() {
     // Existing fields keep their names and places.
     EXPECT(text.find("\"vertices\": 4") != std::string::npos);
     EXPECT(text.find("\"remove_small_components\": \"off\"") != std::string::npos);
+    // Before/after checklist: the seam square goes 6 vertices / 2
+    // components / 2 exact duplicates to 4 / 1 / 0 after welding, and an
+    // open square is not a closed shell on either side.
+    EXPECT(text.find("\"checklist\": {") != std::string::npos);
+    EXPECT(text.find("\"before\": {") != std::string::npos);
+    EXPECT(text.find("\"after\": {") != std::string::npos);
+    EXPECT(text.find("\"boundary_edges\": 6") != std::string::npos);
+    EXPECT(text.find("\"boundary_edges\": 4") != std::string::npos);
+    EXPECT(text.find("\"closed_shell\": false") != std::string::npos);
+    EXPECT(text.find("\"exact_duplicate_vertices\": 0") != std::string::npos);
 
     meshready::StatsReport off;
     const std::string off_text = meshready::stats_report_json(off);
@@ -615,6 +666,7 @@ int main() {
     test_boundaries();
     test_components();
     test_nonmanifold();
+    test_nonmanifold_edge_segments_and_closed_shell();
     test_weld();
     test_degenerate_and_errors();
     test_fixtures();

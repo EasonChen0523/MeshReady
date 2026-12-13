@@ -12,6 +12,11 @@
 // edges (the CLI's --fix-non-manifold); hole filling runs last. That
 // weld -> remove -> fix -> fill order matches the CLI pipeline, and the
 // JSON report says "off" for each optional pass the caller did not ask for.
+// The report carries a before/after checklist, and the result also returns
+// the non-manifold edge segments (before and after) as flat Float32Arrays
+// of xyz endpoint pairs so the viewer can draw them pink/magenta next to
+// the red boundary edges. Segment lists stop at kMaxProblemEdgeSegments;
+// the exact totals and a truncated flag ride along.
 
 #include "meshready/io.hpp"
 #include "meshready/repair.hpp"
@@ -71,6 +76,25 @@ std::vector<unsigned char> bytes_from_js(const emscripten::val& input) {
     return bytes;
 }
 
+emscripten::val segments_to_js(const std::vector<meshready::EdgeSegment>& segments) {
+    std::vector<float> flat;
+    flat.reserve(segments.size() * 6);
+    for (const meshready::EdgeSegment& segment : segments) {
+        flat.push_back(static_cast<float>(segment.a.x));
+        flat.push_back(static_cast<float>(segment.a.y));
+        flat.push_back(static_cast<float>(segment.a.z));
+        flat.push_back(static_cast<float>(segment.b.x));
+        flat.push_back(static_cast<float>(segment.b.y));
+        flat.push_back(static_cast<float>(segment.b.z));
+    }
+    emscripten::val ctor = emscripten::val::global("Float32Array");
+    if (flat.empty()) {
+        return ctor.new_(0);
+    }
+    emscripten::val memory(emscripten::typed_memory_view(flat.size(), flat.data()));
+    return ctor.new_(memory);
+}
+
 emscripten::val bytes_to_js(const std::vector<unsigned char>& bytes) {
     emscripten::val ctor = emscripten::val::global("Uint8Array");
     if (bytes.empty()) {
@@ -87,6 +111,8 @@ emscripten::val failure(const std::string& message) {
     result.set("reportJson", std::string());
     result.set("ply", emscripten::val::null());
     result.set("outputName", std::string());
+    result.set("nonManifoldSegments", emscripten::val::null());
+    result.set("beforeNonManifoldSegments", emscripten::val::null());
     return result;
 }
 
@@ -111,6 +137,11 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         meshready::HalfedgeMesh mesh = std::move(loaded.mesh);
         const meshready::DuplicatePointDiagnosis diagnosis =
             meshready::diagnose_duplicate_points(mesh);
+        // Before side of the checklist, plus the input's non-manifold
+        // segments so the viewer can paint the Before mesh pink too.
+        const meshready::MeshStats input_stats = mesh.stats();
+        const std::vector<meshready::EdgeSegment> before_segments =
+            mesh.non_manifold_edge_segments();
         // Welding is opt-in: PLY seams duplicate vertices on purpose, and
         // only the caller knows whether this mesh's duplicates are scan
         // noise. It runs first so later passes see the welded topology.
@@ -163,6 +194,9 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         report.stats = stats;
         report.degenerate_faces_skipped = mesh.skipped_degenerate_face_count();
         report.diagnosis = diagnosis;
+        report.has_checklist = true;
+        report.input_stats = input_stats;
+        report.diagnosis_after = meshready::diagnose_duplicate_points(mesh);
         report.weld_duplicate_points_applied = weld_duplicates;
         report.weld_duplicate_points = weld_report;
         report.fill_holes_applied = true;
@@ -178,6 +212,19 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         result.set("reportJson", meshready::stats_report_json(report));
         result.set("ply", bytes_to_js(ply));
         result.set("outputName", output_name);
+        const std::vector<meshready::EdgeSegment> after_segments =
+            mesh.non_manifold_edge_segments();
+        result.set("nonManifoldSegments", segments_to_js(after_segments));
+        result.set("nonManifoldSegmentCount", static_cast<int>(after_segments.size()));
+        result.set("nonManifoldEdgeCount", stats.non_manifold_edges);
+        result.set("nonManifoldSegmentsTruncated",
+                   stats.non_manifold_edges > static_cast<int>(after_segments.size()));
+        result.set("beforeNonManifoldSegments", segments_to_js(before_segments));
+        result.set("beforeNonManifoldSegmentCount", static_cast<int>(before_segments.size()));
+        result.set("beforeNonManifoldEdgeCount", input_stats.non_manifold_edges);
+        result.set("beforeNonManifoldSegmentsTruncated",
+                   input_stats.non_manifold_edges > static_cast<int>(before_segments.size()));
+        result.set("problemEdgeSegmentCap", meshready::kMaxProblemEdgeSegments);
         return result;
     } catch (const std::exception& error) {
         return failure(error.what());

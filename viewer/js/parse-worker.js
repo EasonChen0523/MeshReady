@@ -7,7 +7,7 @@
 // while one is parsing, the main thread terminates this worker and starts
 // a fresh one.
 
-import { boundaryEdges, parseMesh } from "./parse.js";
+import { parseMesh, problemEdges } from "./parse.js";
 
 // Browsers deliver worker messages through the global onmessage /
 // postMessage. Node's worker_threads (used by scripts/viewer_smoke.mjs)
@@ -33,16 +33,21 @@ setHandler((message) => {
     }
     try {
         const parsed = parseMesh(message.bytes, message.filename);
-        const boundary = boundaryEdges(parsed.positions, parsed.indices);
+        const problem = problemEdges(parsed.positions, parsed.indices);
         const mesh = {
             positions: parsed.positions,
             indices: parsed.indices,
             added: parsed.added,
-            boundary: boundary.positions,
-            boundaryCount: boundary.count,
+            boundary: problem.boundary,
+            boundaryCount: problem.boundaryCount,
+            boundaryTruncated: problem.boundaryTruncated,
+            nonManifold: problem.nonManifold,
+            nonManifoldCount: problem.nonManifoldCount,
+            nonManifoldTruncated: problem.nonManifoldTruncated,
             formatLabel: parsed.formatLabel,
         };
-        const transfers = [mesh.positions.buffer, mesh.indices.buffer, mesh.boundary.buffer];
+        const transfers = [mesh.positions.buffer, mesh.indices.buffer, mesh.boundary.buffer,
+            mesh.nonManifold.buffer];
         if (mesh.added) {
             transfers.push(mesh.added.buffer);
         }

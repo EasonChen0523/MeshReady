@@ -75,7 +75,11 @@ function meshSummary(mesh, filename) {
         `${vertices} vertices`,
         `${faces} faces`,
         `${mesh.boundaryCount} boundary edges`,
+        `${mesh.nonManifoldCount || 0} non-manifold edges`,
     ];
+    if (mesh.boundaryTruncated || mesh.nonManifoldTruncated) {
+        parts.push("problem-edge drawing capped at 200,000 segments per kind");
+    }
     if (addedCount === null) {
         parts.push("no added property");
     } else {
@@ -112,6 +116,7 @@ function showMesh(slot, mesh, filename) {
         indices: mesh.indices,
         added: mesh.added,
         boundary: mesh.boundary,
+        nonManifold: mesh.nonManifold,
     });
     document.querySelector(`#${slot}-meta`).textContent = meshSummary(mesh, filename);
     refreshHint();
@@ -229,6 +234,131 @@ function addRow(list, label, value) {
     list.appendChild(row);
 }
 
+
+// Before/after health-check table from the report's checklist section.
+// Status judges the After side: pass when the problem count is gone,
+// warn when it remains. Boundary rows are the exception: an intraoral
+// scan is an open surface, so a remaining boundary is expected (the
+// largest true boundary is preserved on purpose) and is marked as such
+// instead of as a failure.
+function checklistStatus(row, before, after, data) {
+    const value = after[row.key];
+    if (!Number.isFinite(value)) {
+        return ["—", "info"];
+    }
+    switch (row.key) {
+    case "non_manifold_edges":
+        return value === 0 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
+    case "exact_duplicate_vertices":
+    case "near_duplicate_vertices":
+        return value === 0 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
+    case "components":
+        return value === 1 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
+    case "boundary_loops":
+    case "boundary_edges": {
+        if (value === 0) {
+            return ["✓ pass", "pass"];
+        }
+        const fill = data.repairs && data.repairs.fill_small_holes;
+        if (fill && typeof fill === "object" && fill.largest_boundary_preserved) {
+            return ["open, expected", "info"];
+        }
+        return ["⚠ open", "warn"];
+    }
+    default:
+        return ["—", "info"];
+    }
+}
+
+function duplicateValue(side, key) {
+    const duplicates = side && side.duplicate_points;
+    if (!duplicates || !Number.isFinite(duplicates[key])) {
+        return "—";
+    }
+    const groupsKey = key.replace("_vertices", "_groups");
+    return Number.isFinite(duplicates[groupsKey])
+        ? `${duplicates[key]} (${duplicates[groupsKey]} groups)`
+        : String(duplicates[key]);
+}
+
+function renderChecklist(data) {
+    const checklist = data.checklist;
+    const wrap = document.createElement("div");
+    wrap.className = "checklist-wrap";
+    const after = checklist && checklist.after ? checklist.after : data;
+    const closed = typeof after.closed_shell === "boolean"
+        ? after.closed_shell
+        : Number(after.faces) > 0 && Number(after.boundary_loops) === 0 &&
+            Number(after.non_manifold_edges) === 0;
+    const banner = document.createElement("div");
+    banner.className = "closed-shell";
+    const heading = document.createElement("strong");
+    heading.textContent = `Closed shell: ${closed ? "yes" : "no"}`;
+    const note = document.createElement("span");
+    note.className = "note";
+    note.textContent = closed
+        ? "No boundary loops and no non-manifold edges."
+        : "An open intraoral scan surface is expected to stay open: the largest true " +
+            "boundary is preserved on purpose and is not by itself a defect.";
+    banner.append(heading, note);
+    wrap.appendChild(banner);
+    if (!checklist || !checklist.before || !checklist.after) {
+        return wrap;
+    }
+    const before = checklist.before;
+    const rows = [
+        { key: "vertices", label: "Vertices" },
+        { key: "faces", label: "Faces" },
+        { key: "boundary_loops", label: "Boundary loops" },
+        { key: "boundary_edges", label: "Boundary edges" },
+        { key: "non_manifold_edges", label: "Non-manifold edges" },
+        { key: "exact_duplicate_vertices", label: "Duplicate points (exact)", duplicate: true },
+        { key: "near_duplicate_vertices", label: "Duplicate points (near)", duplicate: true },
+        { key: "components", label: "Components" },
+    ];
+    const table = document.createElement("table");
+    table.className = "checklist";
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const text of ["Check", "Before", "After", "Status"]) {
+        const cell = document.createElement("th");
+        cell.textContent = text;
+        headRow.appendChild(cell);
+    }
+    head.appendChild(headRow);
+    table.appendChild(head);
+    const body = document.createElement("tbody");
+    const flatAfter = {
+        ...after,
+        exact_duplicate_vertices: after.duplicate_points
+            ? after.duplicate_points.exact_duplicate_vertices : undefined,
+        near_duplicate_vertices: after.duplicate_points
+            ? after.duplicate_points.near_duplicate_vertices : undefined,
+    };
+    for (const row of rows) {
+        const tr = document.createElement("tr");
+        const label = document.createElement("td");
+        label.textContent = row.label;
+        const beforeCell = document.createElement("td");
+        beforeCell.textContent = row.duplicate
+            ? duplicateValue(before, row.key)
+            : (Number.isFinite(before[row.key]) ? String(before[row.key]) : "—");
+        const afterCell = document.createElement("td");
+        afterCell.textContent = row.duplicate
+            ? duplicateValue(after, row.key)
+            : (Number.isFinite(after[row.key]) ? String(after[row.key]) : "—");
+        const [statusText, statusKind] = checklistStatus(row, before, flatAfter, data);
+        const status = document.createElement("td");
+        status.className = `status status-${statusKind}`;
+        status.textContent = statusText;
+        tr.append(label, beforeCell, afterCell, status);
+        body.appendChild(tr);
+    }
+    table.appendChild(body);
+    wrap.appendChild(table);
+    return wrap;
+}
+
 function showReport(text, filename, extras = null) {
     let data;
     try {
@@ -247,6 +377,7 @@ function showReport(text, filename, extras = null) {
     title.className = "meta";
     title.textContent = filename;
     reportBody.appendChild(title);
+    reportBody.appendChild(renderChecklist(data));
     const list = document.createElement("dl");
     if (extras && Number.isFinite(extras.elapsedMs)) {
         addRow(list, "Elapsed", `${Math.round(extras.elapsedMs)} ms`);
@@ -262,6 +393,8 @@ function showReport(text, filename, extras = null) {
         ["boundary_loops", "Boundary loops"],
         ["components", "Components"],
         ["non_manifold_edges", "Non-manifold edges"],
+        ["boundary_edges", "Boundary edges"],
+        ["closed_shell", "Closed shell"],
         ["degenerate_faces_skipped", "Degenerate faces skipped"],
     ];
     for (const [key, label] of fields) {
@@ -733,6 +866,14 @@ async function runRepair() {
         document.querySelector("#download-bar").hidden = false;
         prepareDownloadLinks();
         const reported = showReport(result.reportJson, "report.json", { elapsedMs });
+        if (result.beforeNonManifold && loaded.before) {
+            showMesh("before", {
+                ...loaded.before,
+                nonManifold: result.beforeNonManifold,
+                nonManifoldCount: result.beforeNonManifoldCount,
+                nonManifoldTruncated: result.beforeNonManifoldTruncated,
+            }, filename);
+        }
         if (result.mesh) {
             showMesh("after", result.mesh, repairDownload.outputName);
             fit();

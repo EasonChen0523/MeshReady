@@ -9,6 +9,9 @@
     --accent: #8eb6e0;
     --added: #e3a008;
     --boundary: #ff4d6d;
+    --non-manifold: #ff4dff;
+    --pass: #7ee2a0;
+    --warn: #ffb86b;
     --error: #ff8d7a;
     --viewport: #141a22;
     font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -181,6 +184,8 @@ input[type="number"]:focus-visible {
 }
 
 .swatch.boundary { background: var(--boundary); }
+.swatch.non-manifold { background: var(--non-manifold); }
+.legend { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .swatch.added { background: var(--added); }
 
 #status {
@@ -283,3 +288,39 @@ code {
 @media (min-width: 981px) {
     body { height: 100vh; overflow: hidden; }
 }
+
+/* Before/after health-check table in the report panel. */
+.checklist-wrap { padding: 0 12px 4px; }
+.closed-shell {
+    margin: 4px 0 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel-2);
+    font-size: 13px;
+    line-height: 1.45;
+}
+.closed-shell strong { display: block; font-size: 14px; }
+.closed-shell .note { color: var(--muted); }
+table.checklist {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+table.checklist th, table.checklist td {
+    padding: 6px 4px;
+    border-bottom: 1px solid var(--line);
+    text-align: right;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    vertical-align: top;
+}
+table.checklist th:first-child, table.checklist td:first-child {
+    text-align: left;
+    font-family: inherit;
+    color: var(--muted);
+}
+table.checklist thead th { color: var(--muted); font-family: inherit; font-weight: 600; }
+table.checklist td.status { white-space: nowrap; font-family: inherit; }
+.status-pass { color: var(--pass); }
+.status-warn { color: var(--warn); }
+.status-info { color: var(--muted); }

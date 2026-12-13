@@ -747,32 +747,69 @@ function parseStlBinary(bytes) {
     return packed;
 }
 
-// Undirected edges used by exactly one triangle. Non-manifold edges (more
-// than two faces) are not included.
-export function boundaryEdges(positions, indices) {
+// Cap on drawn problem-edge segments per kind (boundary, non-manifold).
+// Counts stay exact; only the segment lists stop here, so a pathological
+// mesh cannot make the viewer allocate unbounded line geometry. Matches
+// kMaxProblemEdgeSegments in include/meshready/types.hpp, which caps the
+// segments the WebAssembly repair returns.
+export const MAX_PROBLEM_EDGE_SEGMENTS = 200000;
+
+// Problem edges for coloring: boundary/open edges (exactly one triangle,
+// drawn red) and non-manifold edges (three or more triangles, or two
+// triangles using the edge in the same direction, drawn pink/magenta).
+// This mirrors the C++ half-edge definitions, so a manually loaded mesh
+// colors the same way a repaired one does. Segment lists are capped at
+// MAX_PROBLEM_EDGE_SEGMENTS per kind; counts and truncated flags say when
+// the drawing is incomplete.
+export function problemEdges(positions, indices) {
     const vertexCount = positions.length / 3;
-    const counts = new Map();
+    const edges = new Map();
     // Numeric key instead of a "low,high" string: low * vertexCount + high
     // is unique for indices below vertexCount (parsing guarantees that) and
     // stays an exact integer while vertexCount^2 < 2^53, i.e. up to about
     // 94 million vertices. A 100 MB file holds far fewer than that, so the
     // key cannot collide or lose precision here. (low * 2**32 + high would
     // exceed Number.MAX_SAFE_INTEGER for large indices.)
+    // The value packs the incident-face count and a direction mask
+    // (1 = low->high seen, 2 = high->low seen) as count * 4 + mask, so a
+    // same-direction pair (count 2, mask 1 or 2) is told apart from a
+    // manifold pair (count 2, mask 3) without storing an object per edge.
     const touch = (i, j) => {
+        if (i === j) {
+            return;
+        }
         const low = i < j ? i : j;
         const high = i < j ? j : i;
         const key = low * vertexCount + high;
-        counts.set(key, (counts.get(key) || 0) + 1);
+        const packed = edges.get(key) || 0;
+        const count = Math.floor(packed / 4) + 1;
+        const mask = (packed % 4) | (i === low ? 1 : 2);
+        edges.set(key, count * 4 + mask);
     };
     for (let index = 0; index < indices.length; index += 3) {
         touch(indices[index], indices[index + 1]);
         touch(indices[index + 1], indices[index + 2]);
         touch(indices[index + 2], indices[index]);
     }
-    const segments = [];
-    let count = 0;
-    for (const [key, used] of counts) {
-        if (used !== 1) {
+    const boundarySegments = [];
+    const nonManifoldSegments = [];
+    let boundaryCount = 0;
+    let nonManifoldCount = 0;
+    for (const [key, packed] of edges) {
+        const count = Math.floor(packed / 4);
+        const mask = packed % 4;
+        const isBoundary = count === 1;
+        const isNonManifold = count >= 3 || (count === 2 && mask !== 3);
+        if (!isBoundary && !isNonManifold) {
+            continue;
+        }
+        const segments = isBoundary ? boundarySegments : nonManifoldSegments;
+        if (isBoundary) {
+            boundaryCount += 1;
+        } else {
+            nonManifoldCount += 1;
+        }
+        if (segments.length / 6 >= MAX_PROBLEM_EDGE_SEGMENTS) {
             continue;
         }
         const low = Math.floor(key / vertexCount);
@@ -781,7 +818,21 @@ export function boundaryEdges(positions, indices) {
             positions[low * 3], positions[low * 3 + 1], positions[low * 3 + 2],
             positions[high * 3], positions[high * 3 + 1], positions[high * 3 + 2],
         );
-        count += 1;
     }
-    return { positions: new Float32Array(segments), count };
+    return {
+        boundary: new Float32Array(boundarySegments),
+        boundaryCount,
+        boundaryTruncated: boundaryCount > boundarySegments.length / 6,
+        nonManifold: new Float32Array(nonManifoldSegments),
+        nonManifoldCount,
+        nonManifoldTruncated: nonManifoldCount > nonManifoldSegments.length / 6,
+    };
+}
+
+// Undirected edges used by exactly one triangle. Non-manifold edges (more
+// than two faces) are not included. Kept for callers that only need the
+// boundary; problemEdges above computes both kinds in one pass.
+export function boundaryEdges(positions, indices) {
+    const problem = problemEdges(positions, indices);
+    return { positions: problem.boundary, count: problem.boundaryCount };
 }
