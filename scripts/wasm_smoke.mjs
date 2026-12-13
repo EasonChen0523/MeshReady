@@ -96,6 +96,28 @@ assert(report.repairs.fix_non_manifold === "off", "non-manifold repair is not of
 assert(report.repairs.weld_duplicate_points === "off", "weld is not off by default");
 assert(report.diagnosis && report.diagnosis.duplicate_points, "diagnosis missing");
 assert(report.diagnosis.duplicate_points.epsilon === 0.0001, "diagnosis epsilon");
+// Before/after checklist: demo goes 57 -> 60 faces, 29 -> 22 boundary
+// edges, stays an open surface (largest boundary preserved), so the
+// closed-shell flag is false on both sides.
+assert(report.checklist && report.checklist.before && report.checklist.after, "checklist missing");
+assert(report.checklist.before.faces === 57, `checklist before faces ${report.checklist.before.faces}`);
+assert(report.checklist.after.faces === 60, `checklist after faces ${report.checklist.after.faces}`);
+assert(report.checklist.before.boundary_edges === 29, "checklist before boundary edges");
+assert(report.checklist.after.boundary_edges === 22, "checklist after boundary edges");
+assert(report.checklist.before.boundary_loops === 3, "checklist before loops");
+assert(report.checklist.after.boundary_loops === 1, "checklist after loops");
+assert(report.checklist.before.non_manifold_edges === 0, "checklist before non-manifold");
+assert(report.checklist.after.duplicate_points.exact_duplicate_vertices === 0,
+    "checklist after duplicates");
+assert(report.checklist.before.closed_shell === false, "checklist before closed shell");
+assert(report.checklist.after.closed_shell === false, "checklist after closed shell");
+assert(report.closed_shell === false, "top-level closed shell");
+assert(report.boundary_edges === 22, `top-level boundary edges ${report.boundary_edges}`);
+assert(filled.nonManifoldSegments instanceof Float32Array, "demo pink segments type");
+assert(filled.nonManifoldSegments.length === 0, "demo pink segments not empty");
+assert(filled.nonManifoldEdgeCount === 0, "demo pink count");
+assert(filled.beforeNonManifoldEdgeCount === 0, "demo before pink count");
+assert(filled.problemEdgeSegmentCap === 200000, `segment cap ${filled.problemEdgeSegmentCap}`);
 const flags = addedFlags(filled.ply);
 assert(flags.length === 60, `flag count ${flags.length}`);
 assert(flags.slice(0, 57).every((flag) => flag === 0), "input faces were marked added");
@@ -169,6 +191,16 @@ const fanKeptReport = JSON.parse(fanKept.reportJson);
 assert(fanKeptReport.faces === 3, `fan kept faces ${fanKeptReport.faces}`);
 assert(fanKeptReport.non_manifold_edges === 1, `fan kept non_manifold_edges ${fanKeptReport.non_manifold_edges}`);
 assert(fanKeptReport.repairs.fix_non_manifold === "off", "fan fix is not off by default");
+// Pink segments: one non-manifold edge 0-1, before and after (fix off).
+assert(fanKept.nonManifoldSegments instanceof Float32Array, "fan pink segments type");
+assert(fanKept.nonManifoldSegments.length === 6, `fan pink floats ${fanKept.nonManifoldSegments.length}`);
+assert(fanKept.nonManifoldSegments[0] === 0 && fanKept.nonManifoldSegments[3] === 1,
+    "fan pink endpoints");
+assert(fanKept.nonManifoldEdgeCount === 1, "fan pink count");
+assert(fanKept.nonManifoldSegmentsTruncated === false, "fan pink truncated");
+assert(fanKept.beforeNonManifoldSegments.length === 6, "fan before pink floats");
+assert(fanKeptReport.checklist.before.non_manifold_edges === 1, "fan checklist before pink");
+assert(fanKeptReport.checklist.after.closed_shell === false, "fan closed shell");
 const fanFixed = repair(nonManifoldPly(), "fan.ply", 0, false, true);
 assert(fanFixed.ok, fanFixed.error || "non-manifold fan fix failed");
 const fanFixedReport = JSON.parse(fanFixed.reportJson);
@@ -177,6 +209,10 @@ assert(fanFix.status === "applied", JSON.stringify(fanFix));
 assert(fanFix.non_manifold_edges_fixed === 1, `fan non_manifold_edges_fixed ${fanFix.non_manifold_edges_fixed}`);
 assert(fanFixedReport.non_manifold_edges === 0, `fan fixed non_manifold_edges ${fanFixedReport.non_manifold_edges}`);
 assert(fanFixedReport.faces === 3, `fan fixed faces ${fanFixedReport.faces}`);
+assert(fanFixed.nonManifoldSegments.length === 0, "fan fixed pink not empty");
+assert(fanFixed.beforeNonManifoldSegments.length === 6, "fan fixed before pink floats");
+assert(fanFixedReport.checklist.before.non_manifold_edges === 1, "fan fixed checklist before");
+assert(fanFixedReport.checklist.after.non_manifold_edges === 0, "fan fixed checklist after");
 const fanFlags = addedFlags(fanFixed.ply);
 assert(fanFlags.length === 3 && fanFlags.every((flag) => flag === 0), "fan fix marked faces added");
 

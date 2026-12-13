@@ -206,6 +206,7 @@ MeshStats HalfedgeMesh::stats() const {
     stats.boundary_loops = boundary_loop_count();
     stats.components = component_count();
     stats.non_manifold_edges = non_manifold_edge_count();
+    stats.boundary_edges = boundary_edge_count();
     return stats;
 }
 
@@ -613,6 +614,24 @@ std::vector<NonManifoldEdge> HalfedgeMesh::non_manifold_edges() const {
         return a.v1 < b.v1;
     });
     return edges;
+}
+
+std::vector<EdgeSegment> HalfedgeMesh::non_manifold_edge_segments(int max_segments) const {
+    std::vector<EdgeSegment> segments;
+    if (max_segments <= 0) {
+        return segments;
+    }
+    const std::vector<NonManifoldEdge> edges = non_manifold_edges();
+    segments.reserve(std::min<std::size_t>(edges.size(), static_cast<std::size_t>(max_segments)));
+    for (const NonManifoldEdge& edge : edges) {
+        if (static_cast<int>(segments.size()) >= max_segments) {
+            break;
+        }
+        const Vertex& a = vertices_[static_cast<std::size_t>(edge.v0)];
+        const Vertex& b = vertices_[static_cast<std::size_t>(edge.v1)];
+        segments.push_back(EdgeSegment{Vec3{a.x, a.y, a.z}, Vec3{b.x, b.y, b.z}, edge.face_count});
+    }
+    return segments;
 }
 
 void HalfedgeMesh::validate() const {

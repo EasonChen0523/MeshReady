@@ -89,6 +89,14 @@ public:
 
     std::vector<NonManifoldEdge> non_manifold_edges() const;
 
+    // Non-manifold edges as drawable segments, in the same sorted order
+    // as non_manifold_edges(), stopping after max_segments entries (the
+    // exact total is non_manifold_edge_count()). The viewer draws these
+    // pink/magenta, distinct from the red boundary edges. A negative
+    // max_segments is treated as zero.
+    std::vector<EdgeSegment> non_manifold_edge_segments(
+        int max_segments = kMaxProblemEdgeSegments) const;
+
 private:
     struct Vertex {
         double x = 0;

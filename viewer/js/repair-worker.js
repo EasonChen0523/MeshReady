@@ -2,7 +2,7 @@
 // reads back PLY bytes, the JSON report, and arrays the viewer can draw.
 // Nothing in this worker is uploaded.
 
-import { boundaryEdges, MAX_MESH_BYTES, parseMesh } from "./parse.js";
+import { MAX_MESH_BYTES, parseMesh, problemEdges } from "./parse.js";
 
 let modulePromise = null;
 let chain = Promise.resolve();
@@ -96,24 +96,40 @@ async function handle(message) {
         let displayError = "";
         try {
             const parsed = parseMesh(ply, result.outputName || "repaired.ply");
-            const boundary = boundaryEdges(parsed.positions, parsed.indices);
+            const problem = problemEdges(parsed.positions, parsed.indices);
+            // The WebAssembly result carries the authoritative non-manifold
+            // segments (capped in C++); prefer them over the JS recomputation
+            // so the pink edges match the report counts exactly.
+            const wasmSegments = result.nonManifoldSegments instanceof Float32Array
+                ? result.nonManifoldSegments : null;
             mesh = {
                 positions: parsed.positions,
                 indices: parsed.indices,
                 added: parsed.added,
-                boundary: boundary.positions,
-                boundaryCount: boundary.count,
+                boundary: problem.boundary,
+                boundaryCount: problem.boundaryCount,
+                boundaryTruncated: problem.boundaryTruncated,
+                nonManifold: wasmSegments || problem.nonManifold,
+                nonManifoldCount: Number.isFinite(result.nonManifoldEdgeCount)
+                    ? result.nonManifoldEdgeCount : problem.nonManifoldCount,
+                nonManifoldTruncated: Boolean(result.nonManifoldSegmentsTruncated),
                 formatLabel: parsed.formatLabel,
             };
         } catch (error) {
             displayError = error.message || "Could not display the repaired mesh.";
         }
+        const beforeNonManifold = result.beforeNonManifoldSegments instanceof Float32Array
+            ? result.beforeNonManifoldSegments : null;
         const transfers = [ply.buffer];
         if (mesh) {
-            transfers.push(mesh.positions.buffer, mesh.indices.buffer, mesh.boundary.buffer);
+            transfers.push(mesh.positions.buffer, mesh.indices.buffer, mesh.boundary.buffer,
+                mesh.nonManifold.buffer);
             if (mesh.added) {
                 transfers.push(mesh.added.buffer);
             }
+        }
+        if (beforeNonManifold) {
+            transfers.push(beforeNonManifold.buffer);
         }
         globalThis.postMessage({
             type: "repair",
@@ -124,6 +140,9 @@ async function handle(message) {
             outputName: result.outputName,
             ply,
             mesh,
+            beforeNonManifold,
+            beforeNonManifoldCount: result.beforeNonManifoldEdgeCount,
+            beforeNonManifoldTruncated: Boolean(result.beforeNonManifoldSegmentsTruncated),
         }, transfers);
     } catch (error) {
         globalThis.postMessage({

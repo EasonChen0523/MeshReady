@@ -46,7 +46,9 @@
   <div class="toolbar">
     <label title="Draw triangle edges"><input id="wireframe" type="checkbox"> Wireframe</label>
     <label title="One normal per face"><input id="flat" type="checkbox"> Flat shading</label>
-    <label title="Edges used by exactly one triangle"><input id="boundary" type="checkbox" checked> <span class="swatch boundary"></span> Boundary edges</label>
+    <label title="Problem edges: red boundary/open edges are used by exactly one triangle; pink non-manifold edges are shared by three or more triangles (or two in the same direction). Drawn segments are capped at 200,000 per kind; counts in the report stay exact."><input id="boundary" type="checkbox" checked> Problem edges</label>
+    <span class="legend" title="Edges used by exactly one triangle"><span class="swatch boundary"></span> Boundary / open</span>
+    <span class="legend" title="Edges shared by three or more triangles, or two triangles in the same direction"><span class="swatch non-manifold"></span> Non-manifold</span>
     <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> <span class="swatch added"></span> Added faces</label>
     <span id="added-hint" class="hint"></span>
     <span class="toolbar-gap"></span>

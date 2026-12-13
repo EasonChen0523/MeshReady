@@ -33,6 +33,9 @@ struct TriangleSoup {
 };
 
 // Topology counts reported by the CLI and the JSON stats report.
+// boundary_edges counts undirected edges used by exactly one triangle
+// (the red open edges in the viewer); boundary_loops counts the closed
+// walks those edges form when they close.
 struct MeshStats {
     int vertices = 0;
     int faces = 0;
@@ -40,12 +43,22 @@ struct MeshStats {
     int boundary_loops = 0;
     int components = 0;
     int non_manifold_edges = 0;
+    int boundary_edges = 0;
 };
 
 inline bool operator==(const MeshStats& a, const MeshStats& b) {
     return a.vertices == b.vertices && a.faces == b.faces && a.edges == b.edges &&
            a.boundary_loops == b.boundary_loops && a.components == b.components &&
-           a.non_manifold_edges == b.non_manifold_edges;
+           a.non_manifold_edges == b.non_manifold_edges &&
+           a.boundary_edges == b.boundary_edges;
+}
+
+// A mesh is a closed shell when it has faces, no boundary loops and no
+// non-manifold edges. An intraoral scan is an open surface, so "not a
+// closed shell" is the expected state there, not by itself a defect: the
+// largest true boundary is deliberately preserved by hole filling.
+inline bool is_closed_shell(const MeshStats& stats) {
+    return stats.faces > 0 && stats.boundary_loops == 0 && stats.non_manifold_edges == 0;
 }
 
 inline bool operator!=(const MeshStats& a, const MeshStats& b) { return !(a == b); }
@@ -57,6 +70,22 @@ struct NonManifoldEdge {
     int v1 = -1;
     int face_count = 0;
 };
+
+// One problem edge as a drawable segment: endpoint positions plus the
+// number of incident triangles.
+struct EdgeSegment {
+    Vec3 a;
+    Vec3 b;
+    int face_count = 0;
+};
+
+// Cap on problem-edge segments handed to the viewer per edge kind
+// (boundary, non-manifold). Counts in stats and reports stay exact; only
+// the drawn segments stop at this many, so a pathological mesh cannot
+// make the viewer allocate unbounded line geometry (200k segments is
+// 1.2M floats, about 4.8 MB per kind). The viewer JS uses the same cap
+// (MAX_PROBLEM_EDGE_SEGMENTS in viewer/js/parse.js).
+inline constexpr int kMaxProblemEdgeSegments = 200000;
 
 enum class MeshFormat {
     StlAscii,
