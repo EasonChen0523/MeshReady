@@ -77,7 +77,7 @@ Duplicate points are always diagnosed, whether or not they are welded: the CLI p
 
 Supported formats:
 
-- STL, ASCII and binary
+- STL, ASCII and binary (an ASCII STL may hold several `solid` blocks; all are read, and any token outside a facet, `solid` or `endsolid` line is an error)
 - PLY, ASCII and binary little-endian, with vertex `x`/`y`/`z` and face `vertex_indices`. With `--mark-added`, faces also have `property uchar added`.
 
 Binary is the default output. `--ascii` writes the text variant. The format family follows the file extension (`.stl` or `.ply`).

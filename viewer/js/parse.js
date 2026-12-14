@@ -650,7 +650,20 @@ function parseStlAscii(bytes) {
     if (text.charCodeAt(0) === 0xfeff) {
         text = text.slice(1);
     }
-    const tokens = text.trim().length === 0 ? [] : text.trim().split(/\s+/);
+    // Same grammar as the C++ reader (src/stl_io.cpp): one or more
+    // "solid <name>" ... "endsolid <name>" blocks of facets, names running
+    // to the end of their line (or the next keyword). Every solid is read,
+    // any other token is an error, and a missing final endsolid is allowed.
+    const tokens = [];
+    const lines = [];
+    text.split("\n").forEach((lineText, lineIndex) => {
+        for (const word of lineText.split(/\s+/)) {
+            if (word.length > 0) {
+                tokens.push(word);
+                lines.push(lineIndex + 1);
+            }
+        }
+    });
     const corners = [];
     let index = 0;
     let facet = 0;
@@ -663,14 +676,39 @@ function parseStlAscii(bytes) {
         return token;
     };
     const same = (token, literal) => token.toLowerCase() === literal;
+    const skipName = (start, stop, stopAtEndsolid) => {
+        const line = lines[start];
+        let position = start + 1;
+        while (
+            position < tokens.length &&
+            lines[position] === line &&
+            !same(tokens[position], stop) &&
+            !(stopAtEndsolid && same(tokens[position], "endsolid"))
+        ) {
+            position += 1;
+        }
+        return position;
+    };
+    // stlIsAscii() already checked that the file starts with "solid".
+    index = tokens.length === 0 ? 0 : skipName(0, "facet", true);
+    let inSolid = true;
     while (index < tokens.length) {
         const token = tokens[index];
+        if (!inSolid) {
+            if (!same(token, "solid")) {
+                stlError(`expected 'solid' after 'endsolid', found '${token}' on line ${lines[index]}`);
+            }
+            index = skipName(index, "facet", true);
+            inSolid = true;
+            continue;
+        }
         if (same(token, "endsolid")) {
-            break;
+            index = skipName(index, "solid", false);
+            inSolid = false;
+            continue;
         }
         if (!same(token, "facet")) {
-            index += 1;
-            continue;
+            stlError(`expected 'facet' or 'endsolid', found '${token}' on line ${lines[index]}`);
         }
         index += 1;
         if (index < tokens.length && same(tokens[index], "normal")) {

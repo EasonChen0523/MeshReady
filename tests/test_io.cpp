@@ -157,6 +157,67 @@ void test_binary_stl_with_solid_header() {
     EXPECT_EQ(mesh.boundary_loop_count(), 1);
 }
 
+// Faces of an ASCII STL given as text, loaded through the public
+// in-memory loader (which welds STL corners by exact position).
+int ascii_stl_faces(const std::string& text, MeshFormat* format = nullptr) {
+    const std::vector<unsigned char> bytes(text.begin(), text.end());
+    const meshready::LoadedMesh loaded = meshready::load_mesh_bytes(bytes, "text.stl");
+    if (format != nullptr) {
+        *format = loaded.format;
+    }
+    return loaded.mesh.face_count();
+}
+
+bool ascii_stl_throws(const std::string& text, const std::string& expected) {
+    try {
+        (void)ascii_stl_faces(text);
+    } catch (const std::runtime_error& error) {
+        return std::string(error.what()).find(expected) != std::string::npos;
+    }
+    return false;
+}
+
+void test_ascii_stl_grammar() {
+    const std::string facet_a =
+        "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+        "endloop\nendfacet\n";
+    const std::string facet_b =
+        "facet normal 0 0 1\nouter loop\nvertex 5 0 0\nvertex 6 0 0\nvertex 5 1 0\n"
+        "endloop\nendfacet\n";
+
+    // Several solids in one file: every solid's facets are read. This used
+    // to stop at the first endsolid and silently drop the rest.
+    MeshFormat format = MeshFormat::StlBinary;
+    EXPECT_EQ(ascii_stl_faces("solid first part\n" + facet_a +
+                                  "endsolid first part\nsolid second\n" + facet_b +
+                                  "endsolid second\n",
+                              &format),
+              2);
+    EXPECT(format == MeshFormat::StlAscii);
+
+    // Multi-word names, an unnamed solid, and a missing final endsolid.
+    EXPECT_EQ(ascii_stl_faces("solid My Part v2\n" + facet_a + "endsolid My Part v2\n"), 1);
+    EXPECT_EQ(ascii_stl_faces("solid\n" + facet_a + "endsolid\n"), 1);
+    EXPECT_EQ(ascii_stl_faces("solid x\n" + facet_a), 1);
+
+    // A whole file on one line: the name stops at the first keyword.
+    std::string one_line = "solid x " + facet_a + "endsolid x";
+    std::replace(one_line.begin(), one_line.end(), '\n', ' ');
+    EXPECT_EQ(ascii_stl_faces(one_line), 1);
+
+    // An empty solid is valid: it is what the writer produces for an empty
+    // mesh.
+    EXPECT_EQ(ascii_stl_faces("solid meshready\nendsolid meshready\n"), 0);
+
+    // Text that only starts with "solid" is an error, not an empty mesh.
+    EXPECT(ascii_stl_throws("solid x\n garbage tokens here\n",
+                            "expected 'facet' or 'endsolid', found 'garbage' on line 2"));
+    EXPECT(ascii_stl_throws("solid x\n" + facet_a + "junk\nendsolid x\n",
+                            "found 'junk' on line 9"));
+    EXPECT(ascii_stl_throws("solid a\nendsolid a\nhello\n",
+                            "expected 'solid' after 'endsolid', found 'hello' on line 3"));
+}
+
 void test_ply_details() {
     const fs::path extra = kDir / "extra_property.ply";
     {
@@ -851,6 +912,7 @@ int main() {
     test_round_trips();
     test_stl_corner_duplication();
     test_binary_stl_with_solid_header();
+    test_ascii_stl_grammar();
     test_ply_details();
     test_ply_added_face_property();
     test_viewer_demo_marks_new_faces();

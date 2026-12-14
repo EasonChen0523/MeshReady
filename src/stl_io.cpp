@@ -97,19 +97,35 @@ double parse_double(const std::string& token, const std::string& context) {
     }
 }
 
-std::vector<std::string> tokenize(const std::vector<unsigned char>& data) {
-    std::vector<std::string> tokens;
+// One whitespace-separated token and the 1-based line it starts on. The
+// line is needed because a solid's name is the rest of its "solid" or
+// "endsolid" line, and may be several words.
+struct Token {
+    std::string text;
+    std::size_t line = 0;
+};
+
+std::vector<Token> tokenize(const std::vector<unsigned char>& data) {
+    std::vector<Token> tokens;
     std::string current;
+    std::size_t line = 1;
+    std::size_t current_line = 1;
     auto flush = [&]() {
         if (!current.empty()) {
-            tokens.push_back(std::move(current));
+            tokens.push_back(Token{std::move(current), current_line});
             current.clear();
         }
     };
     for (std::size_t index = skip_bom(data); index < data.size(); ++index) {
         if (std::isspace(data[index]) != 0) {
             flush();
+            if (data[index] == '\n') {
+                ++line;
+            }
         } else {
+            if (current.empty()) {
+                current_line = line;
+            }
             current.push_back(static_cast<char>(data[index]));
         }
     }
@@ -117,31 +133,68 @@ std::vector<std::string> tokenize(const std::vector<unsigned char>& data) {
     return tokens;
 }
 
-const std::string& require_token(const std::vector<std::string>& tokens, std::size_t index,
+const std::string& require_token(const std::vector<Token>& tokens, std::size_t index,
                                   int facet) {
     if (index >= tokens.size()) {
         throw std::runtime_error("STL ASCII: unexpected end of file in facet " +
                                  std::to_string(facet));
     }
-    return tokens[index];
+    return tokens[index].text;
 }
 
+// Skip a "solid" or "endsolid" keyword at tokens[index] and the name after
+// it: the rest of that line, stopping early at `stop` (or, after "solid",
+// also at "endsolid") so a file written on a single line still parses.
+std::size_t skip_name(const std::vector<Token>& tokens, std::size_t index, const char* stop,
+                      bool stop_at_endsolid) {
+    const std::size_t line = tokens[index].line;
+    ++index;
+    while (index < tokens.size() && tokens[index].line == line &&
+           !iequal(tokens[index].text, stop) &&
+           !(stop_at_endsolid && iequal(tokens[index].text, "endsolid"))) {
+        ++index;
+    }
+    return index;
+}
+
+// Grammar: one or more "solid <name>" ... "endsolid <name>" blocks, each
+// holding zero or more facets. Names run to the end of their line (or to
+// the next keyword, for a file written on one line). Every
+// solid's facets are read (a file with several solids used to stop at the
+// first endsolid and silently drop the rest), and any other token is an
+// error (a text file that merely starts with "solid" used to load as an
+// empty mesh). A missing endsolid at the very end of the file is tolerated.
 ImportedSoup read_stl_ascii(const std::vector<unsigned char>& data) {
-    const std::vector<std::string> tokens = tokenize(data);
+    const std::vector<Token> tokens = tokenize(data);
     ImportedSoup imported;
     imported.format = MeshFormat::StlAscii;
     int facet = 0;
-    std::size_t index = 0;
+    // stl_is_ascii() already checked that the file starts with "solid".
+    std::size_t index = tokens.empty() ? 0 : skip_name(tokens, 0, "facet", true);
+    bool in_solid = true;
     while (index < tokens.size()) {
-        if (iequal(tokens[index], "endsolid")) {
-            break;
-        }
-        if (!iequal(tokens[index], "facet")) {
-            ++index;
+        const Token& token = tokens[index];
+        if (!in_solid) {
+            if (!iequal(token.text, "solid")) {
+                throw std::runtime_error("STL ASCII: expected 'solid' after 'endsolid', found '" +
+                                         token.text + "' on line " +
+                                         std::to_string(token.line));
+            }
+            index = skip_name(tokens, index, "facet", true);
+            in_solid = true;
             continue;
         }
+        if (iequal(token.text, "endsolid")) {
+            index = skip_name(tokens, index, "solid", false);
+            in_solid = false;
+            continue;
+        }
+        if (!iequal(token.text, "facet")) {
+            throw std::runtime_error("STL ASCII: expected 'facet' or 'endsolid', found '" +
+                                     token.text + "' on line " + std::to_string(token.line));
+        }
         ++index;
-        if (index < tokens.size() && iequal(tokens[index], "normal")) {
+        if (index < tokens.size() && iequal(tokens[index].text, "normal")) {
             ++index;
             for (int component = 0; component < 3; ++component) {
                 parse_double(require_token(tokens, index, facet),
