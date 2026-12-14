@@ -575,6 +575,121 @@ void test_large_mesh_hole_filling() {
     expect_consistent_orientation(mesh.to_soup());
 }
 
+// Grid of cells x cells unit quads with both triangles of every quad at
+// i % period == period / 2 and j % period == period / 2 removed, so each
+// removed quad is a 4-edge hole. Built directly instead of with make_grid(),
+// whose skip lookup is linear in the number of skips per cell.
+TriangleSoup make_grid_with_quad_holes(int cells, int period) {
+    TriangleSoup soup;
+    for (int j = 0; j <= cells; ++j) {
+        for (int i = 0; i <= cells; ++i) {
+            soup.vertices.push_back(Vec3{static_cast<double>(i), static_cast<double>(j), 0});
+        }
+    }
+    const auto index_of = [cells](int i, int j) { return j * (cells + 1) + i; };
+    for (int j = 0; j < cells; ++j) {
+        for (int i = 0; i < cells; ++i) {
+            if (i % period == period / 2 && j % period == period / 2) {
+                continue;
+            }
+            const int v00 = index_of(i, j);
+            const int v10 = index_of(i + 1, j);
+            const int v01 = index_of(i, j + 1);
+            const int v11 = index_of(i + 1, j + 1);
+            soup.faces.push_back({v00, v10, v11});
+            soup.faces.push_back({v00, v11, v01});
+        }
+    }
+    return soup;
+}
+
+void test_add_triangles_rolls_back() {
+    // A batch whose second triangle is rejected must leave the mesh exactly
+    // as it was: same soup, same stats, valid invariants, and the hole still
+    // fillable afterwards.
+    const TriangleSoup soup = make_grid(3, 3, {{1, 1, 2}});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const TriangleSoup before = mesh.to_soup();
+    const meshready::MeshStats stats_before = mesh.stats();
+
+    std::vector<HalfedgeMesh::BoundaryLoop> loops = mesh.boundary_loops();
+    const HalfedgeMesh::BoundaryLoop* hole = nullptr;
+    for (const HalfedgeMesh::BoundaryLoop& loop : loops) {
+        if (loop.vertices.size() == 4) {
+            hole = &loop;
+        }
+    }
+    EXPECT(hole != nullptr);
+    if (hole == nullptr) {
+        return;
+    }
+    // The boundary walk keeps the existing faces on its left, so a cap
+    // triangle runs the walk backwards.
+    const std::array<int, 3> cap = {hole->vertices[2], hole->vertices[1], hole->vertices[0]};
+    // The repeated cap reuses an edge the first copy already made manifold.
+    EXPECT(!mesh.add_triangles({cap, cap}));
+    mesh.validate_invariants();
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT_EQ(after.faces.size(), before.faces.size());
+    EXPECT(after.faces == before.faces);
+    EXPECT(mesh.stats() == stats_before);
+    expect_loops(mesh, {4, 12});
+
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(mesh.face_count(), 18);
+    expect_loops(mesh, {12});
+}
+
+void test_many_holes_fill_scales() {
+    // Performance regression test: 10,000 small holes in a 400x400 grid
+    // (160k vertices). Filling used to copy the whole mesh before every
+    // patch, and the boundary walk allocated a vertex-sized array per loop,
+    // which made this O(holes * mesh size) and took about 18 s. It is now
+    // linear. The time is printed rather than asserted; ctest's TIMEOUT on
+    // this test binary catches a regression back to quadratic.
+    const TriangleSoup soup = make_grid_with_quad_holes(400, 4);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const int faces_before = mesh.face_count();
+    const auto start = std::chrono::steady_clock::now();
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    std::cout << "many holes fill: " << elapsed.count() << " ms for " << report.holes_filled
+              << " holes\n";
+    EXPECT_EQ(report.boundary_loops_found, 10001);
+    EXPECT_EQ(report.holes_filled, 10000);
+    EXPECT_EQ(mesh.face_count(), faces_before + 20000);
+    EXPECT_EQ(mesh.face_count(), 400 * 400 * 2);
+    expect_loops(mesh, {1600});
+    EXPECT_EQ(mesh.vertex_count() - mesh.edge_count() + mesh.face_count(), 1);
+}
+
+void test_fix_non_manifold_scales() {
+    // Performance regression test: a 300x300 grid (90k vertices) with one
+    // fin triangle on an interior diagonal. Splitting used to scan every
+    // edge of the mesh for every vertex, O(vertices * edges), which took
+    // minutes at this size. It is now linear.
+    TriangleSoup soup = make_grid(300, 300, {});
+    const int apex = static_cast<int>(soup.vertices.size());
+    soup.vertices.push_back(Vec3{0.5, 0.5, 1});
+    // (0,0)-(1,1) is the diagonal of the first cell, already shared by two
+    // grid triangles; the fin makes it a three-face non-manifold edge.
+    soup.faces.push_back({0, 301 + 1, apex});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 1);
+    const int faces_before = mesh.face_count();
+    const auto start = std::chrono::steady_clock::now();
+    const RepairReport report = meshready::fix_non_manifold(mesh);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    std::cout << "fix non-manifold: " << elapsed.count() << " ms\n";
+    EXPECT_EQ(report.non_manifold_edges_fixed, 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.face_count(), faces_before);
+    mesh.validate_invariants();
+}
+
 void test_report_json_with_removal() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_two_triangles(), false);
     meshready::StatsReport stats;
@@ -683,6 +798,9 @@ int main() {
     test_report_json();
     test_report_json_with_removal();
     test_large_boundary_loop_fills();
+    test_add_triangles_rolls_back();
+    test_many_holes_fill_scales();
+    test_fix_non_manifold_scales();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

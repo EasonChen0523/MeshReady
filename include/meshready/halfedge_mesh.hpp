@@ -81,6 +81,13 @@ public:
     // instead, so appending stays O(1) per edge instead of O(mesh size).
     bool add_triangle(int v0, int v1, int v2);
 
+    // Append a batch of triangles with add_triangle(), all or nothing: if
+    // any triangle is rejected, the ones already appended by this call are
+    // removed again and the mesh is exactly as it was. Undoing costs
+    // O(batch size), not O(mesh size), so a caller filling many holes does
+    // not need to copy the whole mesh before each patch.
+    bool add_triangles(const std::vector<std::array<int, 3>>& triangles);
+
     // Check every half-edge invariant, including the edge lookup index.
     // Throws std::logic_error on the first broken invariant. Repair passes
     // call this once per pass (for example at the end of fill_small_holes)
@@ -132,6 +139,9 @@ private:
     bool opposite_halfedges(int a, int b) const;
     Vec3 face_normal_at(int halfedge) const;
     void validate() const;
+    // Remove every face appended by add_triangle() after the mesh had
+    // face_count faces and edge_count edges.
+    void truncate_appended(int face_count, int edge_count);
 
     std::vector<Vertex> vertices_;
     std::vector<Halfedge> halfedges_;

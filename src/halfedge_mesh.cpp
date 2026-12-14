@@ -403,6 +403,9 @@ std::vector<HalfedgeMesh::BoundaryLoop> HalfedgeMesh::boundary_loops() const {
 
     std::vector<char> visited(static_cast<std::size_t>(halfedge_count), 0);
     std::vector<BoundaryLoop> loops;
+    // Last loop (1-based) that visited each vertex. One array shared by all
+    // loops: a per-loop array of vertex_n entries made this O(loops * V).
+    std::vector<int> vertex_loop_stamp(static_cast<std::size_t>(vertex_n), 0);
     for (int start : boundary) {
         if (visited[static_cast<std::size_t>(start)]) {
             continue;
@@ -444,16 +447,16 @@ std::vector<HalfedgeMesh::BoundaryLoop> HalfedgeMesh::boundary_loops() const {
         loop.vertices = std::move(vertices_on_loop);
         loop.neighbor_normals = std::move(normals);
         loop.perimeter = perimeter;
-        std::vector<char> seen_vertex(static_cast<std::size_t>(vertex_n), 0);
+        const int loop_stamp = static_cast<int>(loops.size()) + 1;
         for (int vertex : loop.vertices) {
             if (vertex < 0 || vertex >= vertex_n) {
                 loop.nonmanifold_vertex = true;
                 continue;
             }
-            if (seen_vertex[static_cast<std::size_t>(vertex)]) {
+            if (vertex_loop_stamp[static_cast<std::size_t>(vertex)] == loop_stamp) {
                 loop.nonmanifold_vertex = true;
             }
-            seen_vertex[static_cast<std::size_t>(vertex)] = 1;
+            vertex_loop_stamp[static_cast<std::size_t>(vertex)] = loop_stamp;
             if (nonmanifold_edge_vertex[static_cast<std::size_t>(vertex)]) {
                 loop.nonmanifold_edge = true;
             }
@@ -554,6 +557,56 @@ bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
     // No validate() here: it is O(mesh size) and this runs once per added
     // triangle. Callers validate once per batch with validate_invariants().
     return true;
+}
+
+bool HalfedgeMesh::add_triangles(const std::vector<std::array<int, 3>>& triangles) {
+    const int face_count_before = static_cast<int>(faces_.size());
+    const int edge_count_before = static_cast<int>(edges_.size());
+    for (const std::array<int, 3>& triangle : triangles) {
+        if (!add_triangle(triangle[0], triangle[1], triangle[2])) {
+            truncate_appended(face_count_before, edge_count_before);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Undo add_triangle() for every face at index >= face_count. add_triangle()
+// appends its half-edges, faces and newly created edges at the end, and it
+// only changes an existing edge by turning a boundary edge into a manifold
+// pair, so each step is reversed here without touching the rest of the mesh.
+void HalfedgeMesh::truncate_appended(int face_count, int edge_count) {
+    const int first_halfedge = face_count * 3;
+    const int halfedge_n = static_cast<int>(halfedges_.size());
+    // Existing edges that an appended half-edge paired: back to boundary.
+    for (int halfedge = first_halfedge; halfedge < halfedge_n; ++halfedge) {
+        const Halfedge& appended = halfedges_[static_cast<std::size_t>(halfedge)];
+        if (appended.edge < 0 || appended.edge >= edge_count) {
+            continue;
+        }
+        Edge& edge = edges_[static_cast<std::size_t>(appended.edge)];
+        edge.halfedges.pop_back();
+        edge.faces.pop_back();
+        edge.face_count = 1;
+        edge.non_manifold = false;
+        halfedges_[static_cast<std::size_t>(edge.halfedges[0])].twin = -1;
+    }
+    // Edges created by the appended faces.
+    for (int index = static_cast<int>(edges_.size()) - 1; index >= edge_count; --index) {
+        const Edge& edge = edges_[static_cast<std::size_t>(index)];
+        edge_index_.erase(edge_key(edge.v0, edge.v1));
+    }
+    edges_.resize(static_cast<std::size_t>(edge_count));
+    // add_triangle() only sets a vertex's half-edge when it had none.
+    for (int halfedge = first_halfedge; halfedge < halfedge_n; ++halfedge) {
+        Vertex& vertex = vertices_[static_cast<std::size_t>(
+            halfedges_[static_cast<std::size_t>(halfedge)].vertex)];
+        if (vertex.halfedge >= first_halfedge) {
+            vertex.halfedge = -1;
+        }
+    }
+    halfedges_.resize(static_cast<std::size_t>(first_halfedge));
+    faces_.resize(static_cast<std::size_t>(face_count));
 }
 
 int HalfedgeMesh::component_count() const {

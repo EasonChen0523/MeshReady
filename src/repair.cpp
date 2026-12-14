@@ -659,20 +659,32 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
             }
             return root;
         };
-        for (const auto& entry : edges) {
-            const UndirectedEdgeUse& use = entry.second;
-            if (!use.manifold()) {
-                continue;
-            }
-            if (use.low != vertex && use.high != vertex) {
-                continue;
-            }
-            const int left = local_index.at(use.faces[0]);
-            const int right = local_index.at(use.faces[1]);
-            const int left_root = find_root(left);
-            const int right_root = find_root(right);
-            if (left_root != right_root) {
-                parent[static_cast<std::size_t>(left_root)] = right_root;
+        // Only the edges of this vertex's own faces can touch it, so look
+        // those up instead of scanning every edge of the mesh: scanning all
+        // edges per vertex made this pass O(vertices * edges).
+        for (const int face : faces_here) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (int corner = 0; corner < 3; ++corner) {
+                const int other = corners[static_cast<std::size_t>(corner)];
+                if (other == vertex) {
+                    continue;
+                }
+                const int low = std::min(vertex, other);
+                const int high = std::max(vertex, other);
+                const std::uint64_t key =
+                    (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+                    static_cast<std::uint32_t>(high);
+                const UndirectedEdgeUse& use = edges.at(key);
+                if (!use.manifold()) {
+                    continue;
+                }
+                const int left = local_index.at(use.faces[0]);
+                const int right = local_index.at(use.faces[1]);
+                const int left_root = find_root(left);
+                const int right_root = find_root(right);
+                if (left_root != right_root) {
+                    parent[static_cast<std::size_t>(left_root)] = right_root;
+                }
             }
         }
         // One copy per umbrella, in order of first appearance (faces are in
@@ -897,17 +909,10 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
             continue;
         }
 
-        const TriangleSoup checkpoint = mesh.to_soup();
-        const int skipped_before = mesh.skipped_degenerate_face_count();
-        bool added = true;
-        for (const std::array<int, 3>& triangle : triangles) {
-            if (!mesh.add_triangle(triangle[0], triangle[1], triangle[2])) {
-                added = false;
-                break;
-            }
-        }
-        if (!added) {
-            mesh = HalfedgeMesh::from_soup(checkpoint, false, skipped_before);
+        // add_triangles() is all or nothing and undoes a rejected patch in
+        // O(patch size). Copying the whole mesh as a checkpoint before each
+        // patch made filling O(holes * mesh size).
+        if (!mesh.add_triangles(triangles)) {
             // A patch that cannot be inserted reuses edges the mesh already
             // has, which for a lone loop means the loop encloses triangles
             // that are already there. Reporting it as degenerate hid that.
@@ -928,8 +933,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     // One invariant check per repair pass, not per added triangle or per
     // loop: add_triangle() no longer validates, so this is where a broken
     // twin pairing or edge index is caught before the caller writes the
-    // mesh. A patch that failed to insert was already rolled back through
-    // from_soup(), which validates on its own.
+    // mesh, including any patch that add_triangles() rolled back.
     mesh.validate_invariants();
     report.holes_skipped = static_cast<int>(report.skipped.size());
     report.largest_boundary_preserved = !filled_largest;

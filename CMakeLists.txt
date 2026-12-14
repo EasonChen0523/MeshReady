@@ -45,6 +45,11 @@ endfunction()
 meshready_test(test_topology tests/test_topology.cpp)
 meshready_test(test_io tests/test_io.cpp)
 meshready_test(test_holes tests/test_holes.cpp)
+# test_holes includes large-mesh performance regression tests (hole filling
+# and non-manifold repair). They print their time rather than assert it; this
+# timeout catches a return to quadratic behaviour, which took minutes, while
+# leaving room for sanitizer builds.
+set_tests_properties(test_holes PROPERTIES TIMEOUT 180)
 
 add_test(
   NAME cli_tetrahedron
