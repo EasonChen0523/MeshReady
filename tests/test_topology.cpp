@@ -429,14 +429,26 @@ void test_fix_non_manifold_empty() {
     EXPECT_STATS(empty, 0, 0, 0, 0, 0, 0);
 }
 
+int count_reason(const meshready::RepairReport& report, const char* reason) {
+    int count = 0;
+    for (const meshready::SkippedBoundary& skipped : report.skipped) {
+        if (skipped.reason == reason) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 // Reverse of test_nonmanifold_loops_are_skipped in test_holes.cpp: the same
 // setups, but fixing first lets the previously skipped loops be filled.
 void test_fix_then_fill() {
     // Vertex-touch case: one extra triangle shares only vertex 4 with the
     // open cube, so there is no non-manifold edge, only a pinched vertex.
-    // Filling before fixing skips both loops; after fixing, vertex 4 is
-    // split in two, the 3-edge loop fills, and the 4-edge cube hole is kept
-    // as the largest loop.
+    // Filling before fixing skips both loops as non-manifold; after fixing,
+    // vertex 4 is split in two and the loops are manifold. The 4-edge cube
+    // hole is kept as the largest loop, and the lone triangle's 3-edge loop
+    // is skipped because capping it would fold back onto the triangle (a
+    // zero-volume two-sided shell), not because of the pinched vertex.
     TriangleSoup vertex_touch = make_open_cube();
     vertex_touch.vertices.push_back(Vec3{-1, 0, 1});
     vertex_touch.vertices.push_back(Vec3{-1, -1, 1});
@@ -450,16 +462,19 @@ void test_fix_then_fill() {
     EXPECT_EQ(fixed_vertexed.vertex_count(), 11);
     EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
     const auto filled_vertexed = meshready::fill_small_holes(fixed_vertexed, 32);
-    EXPECT_EQ(filled_vertexed.holes_filled, 1);
-    EXPECT_EQ(filled_vertexed.faces_added, 1);
-    EXPECT_EQ(fixed_vertexed.boundary_loop_count(), 1);
+    EXPECT_EQ(filled_vertexed.holes_filled, 0);
+    EXPECT_EQ(filled_vertexed.faces_added, 0);
+    EXPECT_EQ(count_reason(filled_vertexed, "patch folds back onto the surface"), 1);
+    EXPECT_EQ(count_reason(filled_vertexed, "largest boundary preserved"), 1);
+    EXPECT_EQ(fixed_vertexed.boundary_loop_count(), 2);
     EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
 
     // Edge-touch case: three extra triangles share edge 4-8 with each
     // other, so that edge is non-manifold and the cube hole is skipped.
-    // After fixing, the three fan triangles are isolated, so the first fill
-    // closes their 3-edge loops and keeps the 4-edge cube hole; a second
-    // fill then closes the cube hole as a lone loop.
+    // After fixing, the three fan triangles are isolated. Their 3-edge
+    // loops are no longer skipped as non-manifold; they are skipped because
+    // a cap would fold back onto each lone triangle, and the 4-edge cube
+    // hole is kept as the largest loop.
     TriangleSoup edge_touch = make_open_cube();
     edge_touch.vertices.push_back(Vec3{-1, -1, 2});
     edge_touch.vertices.push_back(Vec3{-1, 0, 2});
@@ -476,13 +491,12 @@ void test_fix_then_fill() {
     EXPECT_EQ(edge_fix.non_manifold_edges_fixed, 1);
     EXPECT_STATS(fixed_edged, 17, 13, 26, 4, 4, 0);
     const auto first_fill = meshready::fill_small_holes(fixed_edged, 32);
-    EXPECT_EQ(first_fill.holes_filled, 3);
-    EXPECT_EQ(first_fill.faces_added, 3);
-    EXPECT_EQ(fixed_edged.boundary_loop_count(), 1);
-    const auto second_fill = meshready::fill_small_holes(fixed_edged, 32);
-    EXPECT_EQ(second_fill.holes_filled, 1);
-    EXPECT_EQ(second_fill.faces_added, 2);
-    EXPECT_EQ(fixed_edged.boundary_loop_count(), 0);
+    EXPECT_EQ(first_fill.holes_filled, 0);
+    EXPECT_EQ(first_fill.faces_added, 0);
+    EXPECT_EQ(count_reason(first_fill, "patch folds back onto the surface"), 3);
+    EXPECT_EQ(count_reason(first_fill, "largest boundary preserved"), 1);
+    EXPECT_EQ(count_reason(edge_skipped, "touches non-manifold edge"), 1);
+    EXPECT_EQ(fixed_edged.boundary_loop_count(), 4);
     EXPECT_EQ(fixed_edged.non_manifold_edge_count(), 0);
 }
 

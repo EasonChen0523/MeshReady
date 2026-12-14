@@ -63,7 +63,6 @@ Vec3 face_normal(const TriangleSoup& soup, std::size_t face) {
     return Vec3{uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
 }
 
-double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
 void expect_consistent_orientation(const TriangleSoup& soup) {
     struct Directed {
@@ -276,22 +275,55 @@ void test_oversized_interior_hole_stays_open() {
     expect_idempotent(mesh, 4);
 }
 
-void test_orientation_of_a_single_triangle_cap() {
+void test_single_triangle_is_not_capped() {
+    // Capping a lone triangle's 3-edge loop gives a back-to-back pair: a
+    // zero-volume "closed shell" lying on the original face. The cap would
+    // fold 180 degrees against its neighbor, so the loop is skipped as the
+    // outer boundary of an open surface.
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_single_triangle(), false);
     const TriangleSoup before = mesh.to_soup();
     const RepairReport report = meshready::fill_small_holes(mesh, 3);
-    EXPECT_EQ(report.holes_filled, 1);
-    EXPECT_EQ(report.faces_added, 1);
-    EXPECT_EQ(report.vertices_added, 0);
-    EXPECT_EQ(mesh.boundary_loop_count(), 0);
-    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
-    EXPECT_EQ(mesh.face_count(), 2);
-    const TriangleSoup after = mesh.to_soup();
-    EXPECT(face_normal(before, 0).z > 0.5);
-    EXPECT(face_normal(after, 1).z < -0.5);
-    EXPECT(dot(face_normal(after, 0), face_normal(after, 1)) < -0.5);
-    expect_consistent_orientation(after);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 3, "boundary is the outer boundary of an open surface"));
+    EXPECT(report.largest_boundary_preserved);
+    EXPECT(mesh.to_soup().faces == before.faces);
+    expect_loops(mesh, {3});
     expect_idempotent(mesh, 3);
+}
+
+void test_flat_disk_outer_boundary_is_not_capped() {
+    // Problem #5 from review: a flat hexagonal fan around a center vertex is
+    // an open disk with one 6-edge boundary. Its fan diagonals are not mesh
+    // edges, so the lone-loop edge check does not catch it, and it used to
+    // be filled into a zero-volume shell reported as closed. The patch would
+    // fold back over the disk, so it is skipped as an outer boundary now.
+    TriangleSoup soup;
+    soup.vertices.push_back(Vec3{0, 0, 0});
+    for (int k = 0; k < 6; ++k) {
+        const double angle = k * 3.14159265358979323846 / 3;
+        soup.vertices.push_back(Vec3{std::cos(angle), std::sin(angle), 0});
+    }
+    for (int k = 0; k < 6; ++k) {
+        soup.faces.push_back({0, 1 + k, 1 + (k + 1) % 6});
+    }
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {6});
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT(reason_is(report, 6, "boundary is the outer boundary of an open surface"));
+    EXPECT_EQ(mesh.face_count(), 6);
+    EXPECT(!meshready::is_closed_shell(mesh.stats()));
+
+    // A gently curved cap (a shallow dome) folds back too.
+    for (int k = 1; k <= 6; ++k) {
+        soup.vertices[static_cast<std::size_t>(k)].z = -0.2;
+    }
+    HalfedgeMesh dome = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport dome_report = meshready::fill_small_holes(dome, 32);
+    EXPECT_EQ(dome_report.holes_filled, 0);
+    EXPECT(reason_is(dome_report, 6, "boundary is the outer boundary of an open surface"));
 }
 
 void test_nonmanifold_loops_are_skipped() {
@@ -331,11 +363,17 @@ void test_nonmanifold_loops_are_skipped() {
 }
 
 void test_perimeter_tie_break() {
+    // Two 3-edge loops: a lone triangle (perimeter about 6.8) and the open
+    // base of a tetrahedron (perimeter about 3.4). The longer perimeter wins
+    // the tie on edge count, so the triangle's loop is preserved and the
+    // tetrahedron's base is capped. The small part is an open tetrahedron,
+    // not a second lone triangle, because capping a lone triangle would fold
+    // back onto it and is skipped.
     TriangleSoup soup;
     soup.vertices = {
-        {0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0},
+        {0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0}, {5.3, 0.3, 1},
     };
-    soup.faces = {{0, 1, 2}, {3, 4, 5}};
+    soup.faces = {{0, 1, 2}, {3, 4, 6}, {4, 5, 6}, {5, 3, 6}};
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     expect_loops(mesh, {3, 3});
     const RepairReport report = meshready::fill_small_holes(mesh, 10);
@@ -357,7 +395,7 @@ void test_perimeter_tie_break() {
         small_faces += small ? 1 : 0;
     }
     EXPECT_EQ(large_faces, 1);
-    EXPECT_EQ(small_faces, 2);
+    EXPECT_EQ(small_faces, 4);
 }
 
 void test_collinear_hole_is_skipped() {
@@ -786,7 +824,8 @@ int main() {
     test_threshold_keeps_a_larger_hole();
     test_grid_keeps_the_outer_boundary();
     test_oversized_interior_hole_stays_open();
-    test_orientation_of_a_single_triangle_cap();
+    test_single_triangle_is_not_capped();
+    test_flat_disk_outer_boundary_is_not_capped();
     test_nonmanifold_loops_are_skipped();
     test_perimeter_tie_break();
     test_collinear_hole_is_skipped();

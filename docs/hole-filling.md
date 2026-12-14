@@ -20,6 +20,7 @@ A loop is also skipped when it is longer than the threshold, or when it touches 
 - `degenerate boundary`
 - `cannot triangulate boundary`
 - `boundary is the outer boundary of an open surface`
+- `patch folds back onto the surface`
 - `could not insert patch`
 
 ## `largest_boundary_preserved`
@@ -32,7 +33,7 @@ The report field `largest_boundary_preserved` (CLI output and JSON) means the la
 
 ## A lone loop is not always a hole
 
-A triangulated open surface (a grid patch, for example) also has exactly one boundary loop, and filling it would cover triangles that are already there. Before triangulating a lone loop, the fill checks whether any fan diagonal of the loop already exists as a mesh edge; if one does, the loop is skipped as `boundary is the outer boundary of an open surface`. If the patch still cannot be inserted, a lone loop is reported the same way instead of as `degenerate boundary`, which said nothing about what actually happened. A loop with fewer than three edges is still `degenerate boundary`, and a loop whose triangulation produces no usable triangle (a collinear loop, for example) is `cannot triangulate boundary`.
+A triangulated open surface (a grid patch, for example) also has exactly one boundary loop, and filling it would cover triangles that are already there. Before triangulating a lone loop, the fill checks whether any fan diagonal of the loop already exists as a mesh edge; if one does, the loop is skipped as `boundary is the outer boundary of an open surface`. If the patch still cannot be inserted, a lone loop is reported the same way instead of as `degenerate boundary`, which said nothing about what actually happened. The diagonal check misses an open surface whose boundary vertices are not joined by interior edges, such as a flat fan around a center vertex or a single triangle. Capping such a loop would lay the patch back over the surface it borders and report a zero-volume, two-sided "closed shell". So after triangulating any loop, each boundary edge's new triangle is compared with the existing face across that edge: if more than half of the measured edges meet at a dihedral angle above 150 degrees, the patch folds back and the loop is skipped. A genuine hole continues the surface (an angle near 0 degrees), and capping the open top of a box meets its walls at about 90 degrees, so both are still filled. A lone loop skipped this way is reported as `boundary is the outer boundary of an open surface`; with several loops the reason is `patch folds back onto the surface`. A hole on a knife-thin fold, where the cap would genuinely lie almost back onto its neighbors, is also skipped by this rule. A loop with fewer than three edges is still `degenerate boundary`, and a loop whose triangulation produces no usable triangle (a collinear loop, for example) is `cannot triangulate boundary`.
 
 ## Triangulation
 

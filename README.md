@@ -24,6 +24,7 @@ Some inputs, including intraoral scans, are open surfaces. Hole filling is inten
 - only loops of at most `--fill-holes` edges are filled
 - when the mesh has more than one boundary, the largest loop is kept (most edges, then the longer perimeter)
 - a single loop within the threshold is filled, which closes a small hole in an otherwise closed surface
+- a loop whose patch would fold back over the surface it borders (more than half its edges meeting the neighboring faces at over 150 degrees) is skipped, so a flat or shallow open patch, or a lone triangle, is not capped into a zero-volume two-sided shell
 - loops that touch non-manifold vertices or edges are skipped
 - the mesh is not forced watertight just because an outer boundary is the longest loop
 

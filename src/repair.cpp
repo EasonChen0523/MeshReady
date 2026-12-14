@@ -571,6 +571,59 @@ bool loop_reuses_existing_edge(const PreparedLoop& loop,
     return false;
 }
 
+// A patch folds back when, across most of the loop's boundary edges, the
+// new triangle and the existing face beside it meet at more than this
+// angle: the cap would lie back over the surface it borders instead of
+// continuing it. A genuine hole continues the surface (near 0 degrees) and
+// capping an open box meets its walls at about 90 degrees; a flat open
+// patch capped on its outer boundary folds a full 180 degrees, giving a
+// zero-volume "closed" shell.
+constexpr double kFoldBackAngle = 150.0 * kPi / 180.0;
+
+bool patch_folds_back(const PreparedLoop& loop, const std::vector<std::array<int, 3>>& triangles) {
+    // Unit normal of the patch triangle on each undirected edge it uses.
+    std::unordered_map<std::uint64_t, DVec3> edge_normal;
+    std::unordered_map<int, std::size_t> point_of;
+    for (std::size_t index = 0; index < loop.ids.size(); ++index) {
+        point_of.emplace(loop.ids[index], index);
+    }
+    const auto key_of = [](int a, int b) {
+        const int low = std::min(a, b);
+        const int high = std::max(a, b);
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
+               static_cast<std::uint32_t>(high);
+    };
+    for (const std::array<int, 3>& triangle : triangles) {
+        const DVec3& a = loop.points[point_of.at(triangle[0])];
+        const DVec3& b = loop.points[point_of.at(triangle[1])];
+        const DVec3& c = loop.points[point_of.at(triangle[2])];
+        const DVec3 normal = cross(sub(b, a), sub(c, a));
+        for (int corner = 0; corner < 3; ++corner) {
+            edge_normal[key_of(triangle[static_cast<std::size_t>(corner)],
+                               triangle[static_cast<std::size_t>((corner + 1) % 3)])] = normal;
+        }
+    }
+    const int count = static_cast<int>(loop.ids.size());
+    int measured = 0;
+    int folded = 0;
+    for (int index = 0; index < count; ++index) {
+        const DVec3& neighbor = loop.edge_normals[static_cast<std::size_t>(index)];
+        if (length(neighbor) < 1e-18) {
+            continue;  // zero-area neighbor: no direction to compare
+        }
+        const auto found = edge_normal.find(key_of(loop.ids[static_cast<std::size_t>(index)],
+                                                   loop.ids[static_cast<std::size_t>((index + 1) % count)]));
+        if (found == edge_normal.end()) {
+            continue;
+        }
+        ++measured;
+        if (dihedral_angle(found->second, neighbor) > kFoldBackAngle) {
+            ++folded;
+        }
+    }
+    return measured > 0 && folded * 2 > measured;
+}
+
 struct UndirectedEdgeUse {
     int low = -1;
     int high = -1;
@@ -906,6 +959,15 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         const std::vector<std::array<int, 3>> triangles = triangulate_loop(prepared);
         if (triangles.empty()) {
             skip_loop(report, edges, "cannot triangulate boundary");
+            continue;
+        }
+        if (patch_folds_back(prepared, triangles)) {
+            // A lone loop whose cap would fold back over the surface is the
+            // outer boundary of an open surface (a flat or shallow patch),
+            // the same verdict as the edge checks give for a lone loop.
+            skip_loop(report, edges,
+                      loops.size() == 1 ? "boundary is the outer boundary of an open surface"
+                                        : "patch folds back onto the surface");
             continue;
         }
 
