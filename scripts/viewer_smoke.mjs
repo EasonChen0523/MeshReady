@@ -49,6 +49,20 @@ assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty 
 assert(mainJs.includes("renderChecklist"), "main.js has no before/after checklist");
 assert(mainJs.includes("Closed shell:"), "main.js has no closed-shell status");
 assert(mainJs.includes("open intraoral scan"), "main.js closed-shell note missing");
+assert(mainJs.includes("copyTextLayered"), "main.js has no layered copy fallback");
+assert(mainJs.includes("execCommand"), "main.js has no legacy copy fallback");
+assert(mainJs.includes("manual-copy"), "main.js has no manual-copy panel wiring");
+assert(mainJs.includes("openInNewTab"), "main.js has no open-in-new-tab download fallback");
+assert(mainJs.includes("afterMeshAsAsciiPly"), "main.js has no copy-PLY-as-text path");
+assert(indexHtml.includes('id="manual-copy-text"'), "index.html has no manual-copy textarea");
+assert(indexHtml.includes('id="copy-ply"'), "index.html has no copy-PLY button");
+assert(indexHtml.includes("blob:"), "CSP does not allow blob: for downloads");
+const stylesCss = readFileSync(path.join(viewer, "styles.css"), "utf-8");
+assert(stylesCss.includes("prefers-color-scheme: dark"), "styles.css does not follow system colour scheme");
+assert(!stylesCss.includes("#ff4d6d") && !stylesCss.includes("#ff4dff"), "styles.css still has glaring problem colours");
+const viewJs = readFileSync(path.join(viewer, "js/view.js"), "utf-8");
+assert(viewJs.includes("prefers-color-scheme: dark"), "view.js does not follow system colour scheme");
+assert(!viewJs.includes("0xff4d6d") && !viewJs.includes("0xff4dff"), "view.js still has glaring problem colours");
 
 const repairWorkerJs = readFileSync(path.join(viewer, "js/repair-worker.js"), "utf-8");
 assert(repairWorkerJs.includes("MAX_MESH_BYTES"), "repair worker does not check the size limit");

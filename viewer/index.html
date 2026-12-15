@@ -9,9 +9,9 @@
     from a third-party origin. 'unsafe-inline' is needed only for the small
     boot check script below; no other inline script runs on this page.
   -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'self'">
   <title>MeshReady viewer</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23141a22'/%3E%3Cpath d='M2 12 L8 3 L14 12 Z' fill='none' stroke='%23e3a008' stroke-width='1.4'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23e9e5da'/%3E%3Cpath d='M2 12 L8 3 L14 12 Z' fill='none' stroke='%23c98a1e' stroke-width='1.4'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
   <!--
     three.js 0.187.0 (MIT) is vendored in viewer/vendor/ for rendering and
@@ -102,8 +102,20 @@
       <div class="download-bar" id="download-bar" hidden>
         <a id="download-ply" href="#" download>Download repaired PLY</a>
         <a id="download-report" href="#" download="report.json">Download report.json</a>
-        <button id="copy-report" type="button">Copy report</button>
-        <p class="meta">If a download does nothing inside an embedded frame, right-click the link and choose “Save link as…”, or use Copy report for the JSON.</p>
+        <div class="download-row">
+          <button id="open-ply" type="button">Open PLY in new tab</button>
+          <button id="open-report" type="button">Open report in new tab</button>
+        </div>
+        <div class="download-row">
+          <button id="copy-report" type="button">Copy report</button>
+          <button id="copy-ply" type="button">Copy PLY as text</button>
+        </div>
+        <p class="meta" id="download-hint">If a download does nothing, this page is inside an embedded frame that blocks downloads: right-click the link and choose “Save link as…”, try “Open in new tab” and save from there, or copy the text instead. Opening this viewer directly (not embedded) also fixes it.</p>
+        <div class="manual-copy" id="manual-copy" hidden>
+          <p class="meta" id="manual-copy-note">Copy was blocked by the frame. The text below is selected: press Ctrl+C (or Cmd+C on Mac) to copy it manually.</p>
+          <textarea id="manual-copy-text" readonly spellcheck="false" aria-label="Text to copy manually"></textarea>
+          <button id="manual-copy-select" type="button">Select all text</button>
+        </div>
       </div>
       <div id="report-body">
         <p class="meta">Optional. Drop the JSON file from meshready --report.</p>

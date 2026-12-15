@@ -1,20 +1,43 @@
+/* Eye-comfort palette: no pure black/white glare, desaturated problem
+   colours, follows the system light/dark preference. */
 :root {
-    color-scheme: dark;
-    --bg: #101318;
-    --panel: #181d25;
-    --panel-2: #202733;
-    --line: #313a48;
-    --text: #e8edf3;
-    --muted: #9aabbd;
-    --accent: #8eb6e0;
-    --added: #e3a008;
-    --boundary: #ff4d6d;
-    --non-manifold: #ff4dff;
-    --pass: #7ee2a0;
-    --warn: #ffb86b;
-    --error: #ff8d7a;
-    --viewport: #141a22;
+    color-scheme: light dark;
+    --bg: #f2efe8;
+    --panel: #faf8f2;
+    --panel-2: #efece3;
+    --line: #d8d2c4;
+    --text: #333a42;
+    --muted: #5f6a75;
+    --accent: #4a7ca8;
+    --added: #c98a1e;
+    --boundary: #c8505f;
+    --non-manifold: #a85bb5;
+    --pass: #3d8a57;
+    --warn: #b06f1e;
+    --error: #b84a3a;
+    --viewport: #e9e5da;
     font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #20252d;
+        --panel: #272e38;
+        --panel-2: #2f3743;
+        --line: #414c5c;
+        --text: #d5dce4;
+        --muted: #a3b0bf;
+        --accent: #93b8da;
+        --added: #d9a84a;
+        --boundary: #e08a94;
+        --non-manifold: #cf9ad9;
+        --pass: #8fd0a5;
+        --warn: #e3b47c;
+        --error: #e8a090;
+        --viewport: #262d37;
+    }
 }
 
 * { box-sizing: border-box; }
@@ -43,13 +66,13 @@ header {
 
 h1 {
     margin: 0 0 4px;
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 650;
     letter-spacing: 0.01em;
 }
 
 .version {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--muted);
     vertical-align: middle;
@@ -57,7 +80,7 @@ h1 {
 
 h2 {
     margin: 0;
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 650;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -67,8 +90,8 @@ h2 {
     margin: 0;
     max-width: 760px;
     color: var(--muted);
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 15px;
+    line-height: 1.55;
 }
 
 .actions, .toolbar, .pane-bar {
@@ -84,9 +107,9 @@ button, .file {
     background: var(--panel-2);
     color: var(--text);
     border-radius: 6px;
-    padding: 7px 12px;
+    padding: 9px 14px;
     font: inherit;
-    font-size: 14px;
+    font-size: 15px;
     cursor: pointer;
 }
 
@@ -114,9 +137,9 @@ input[type="number"] {
     background: var(--bg);
     color: var(--text);
     border-radius: 6px;
-    padding: 6px 8px;
+    padding: 8px 10px;
     font: inherit;
-    font-size: 14px;
+    font-size: 15px;
 }
 
 input[type="number"]:focus-visible {
@@ -143,14 +166,14 @@ input[type="number"]:focus-visible {
 
 .download-bar a {
     display: block;
-    padding: 7px 10px;
+    padding: 9px 12px;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--panel-2);
     color: var(--text);
     text-align: center;
     text-decoration: none;
-    font-size: 14px;
+    font-size: 15px;
 }
 
 .download-bar a:hover { border-color: var(--accent); }
@@ -159,7 +182,7 @@ input[type="number"]:focus-visible {
     padding: 10px 20px;
     border-bottom: 1px solid var(--line);
     color: var(--muted);
-    font-size: 14px;
+    font-size: 15px;
 }
 
 .toolbar label {
@@ -177,8 +200,8 @@ input[type="number"]:focus-visible {
 .toolbar-gap { flex: 1; }
 
 .swatch {
-    width: 10px;
-    height: 10px;
+    width: 12px;
+    height: 12px;
     border-radius: 2px;
     display: inline-block;
 }
@@ -193,7 +216,7 @@ input[type="number"]:focus-visible {
     padding: 6px 20px 0;
     min-height: 1.3em;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 14px;
 }
 
 #status.error { color: var(--error); }
@@ -202,7 +225,7 @@ main {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 340px;
 }
 
 .pane, .report {
@@ -224,10 +247,10 @@ main {
 
 .meta {
     margin: 0;
-    padding: 8px 12px;
+    padding: 10px 14px;
     color: var(--muted);
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: 13.5px;
+    line-height: 1.55;
     font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 
@@ -259,9 +282,9 @@ dl {
     display: grid;
     grid-template-columns: 1fr auto;
     gap: 12px;
-    padding: 7px 0;
+    padding: 9px 0;
     border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-size: 14.5px;
 }
 
 dt { color: var(--muted); }
@@ -297,18 +320,24 @@ code {
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--panel-2);
-    font-size: 13px;
-    line-height: 1.45;
+    font-size: 14.5px;
+    line-height: 1.55;
 }
-.closed-shell strong { display: block; font-size: 14px; }
+.closed-shell strong { display: block; font-size: 15px; }
 .closed-shell .note { color: var(--muted); }
 table.checklist {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    table-layout: fixed;
+    font-size: 14px;
 }
+table.checklist th:nth-child(1), table.checklist td:nth-child(1) { width: 34%; }
+table.checklist th:nth-child(2), table.checklist td:nth-child(2) { width: 18%; }
+table.checklist th:nth-child(3), table.checklist td:nth-child(3) { width: 18%; }
+table.checklist th:nth-child(4), table.checklist td:nth-child(4) { width: 30%; }
 table.checklist th, table.checklist td {
-    padding: 6px 4px;
+    padding: 8px 4px;
+    overflow-wrap: anywhere;
     border-bottom: 1px solid var(--line);
     text-align: right;
     font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -320,7 +349,28 @@ table.checklist th:first-child, table.checklist td:first-child {
     color: var(--muted);
 }
 table.checklist thead th { color: var(--muted); font-family: inherit; font-weight: 600; }
-table.checklist td.status { white-space: nowrap; font-family: inherit; }
+table.checklist td.status { font-family: inherit; }
 .status-pass { color: var(--pass); }
 .status-warn { color: var(--warn); }
 .status-info { color: var(--muted); }
+
+/* Manual-copy fallback panel: shown when clipboard/download are blocked
+   by the embedding frame, so the text can be selected by hand. */
+.manual-copy { display: flex; flex-direction: column; gap: 8px; }
+.manual-copy[hidden] { display: none; }
+.manual-copy textarea {
+    width: 100%;
+    min-height: 140px;
+    max-height: 40vh;
+    resize: vertical;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    padding: 10px;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.download-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.download-row > * { flex: 1 1 auto; }
