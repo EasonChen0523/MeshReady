@@ -1,13 +1,27 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-const VIEW_BACKGROUND = 0x141a22;
-const MESH_COLOR = 0xd5dde6;
-const ADDED_COLOR = 0xe3a008;
-const BOUNDARY_COLOR = 0xff4d6d;
-// Pink/magenta for non-manifold edges (shared by 3+ faces, or two faces
-// in the same direction), distinct from the red boundary/open edges.
-const NON_MANIFOLD_COLOR = 0xff4dff;
+// Eye-comfort themes matching styles.css: soft backgrounds (no pure
+// black/white glare) and desaturated problem-edge colours that stay
+// distinguishable: muted rose for boundary/open, muted violet-pink for
+// non-manifold edges (shared by 3+ faces, or two faces in the same
+// direction).
+const THEMES = {
+    light: {
+        background: 0xe9e5da, mesh: 0x8fa3b5, added: 0xc98a1e,
+        boundary: 0xc8505f, nonManifold: 0xa85bb5,
+        hemiSky: 0xffffff, hemiGround: 0xb8b0a0, key: 0xfff6e8, fill: 0xc8d6e2,
+    },
+    dark: {
+        background: 0x262d37, mesh: 0xb9c6d4, added: 0xd9a84a,
+        boundary: 0xe08a94, nonManifold: 0xcf9ad9,
+        hemiSky: 0xe8edf2, hemiGround: 0x3a4350, key: 0xf2ead9, fill: 0xa9bfd2,
+    },
+};
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+function currentTheme() {
+    return darkQuery.matches ? THEMES.dark : THEMES.light;
+}
 
 function geometryFrom(positions, indices) {
     const geometry = new THREE.BufferGeometry();
@@ -43,11 +57,12 @@ function indicesOnlyAdded(indices, added) {
     return new Uint32Array(kept);
 }
 
-export function createViewport(canvas) {
+export function createViewport(canvas, onThemeChange) {
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(VIEW_BACKGROUND);
+    let theme = currentTheme();
+    scene.background = new THREE.Color(theme.background);
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
     camera.up.set(0, 0, 1);
@@ -89,16 +104,17 @@ export function createViewport(canvas) {
         controls.update();
     });
 
-    scene.add(new THREE.HemisphereLight(0xf7f8fb, 0x2c3644, 0.9));
-    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+    const hemi = new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, 0.85);
+    scene.add(hemi);
+    const key = new THREE.DirectionalLight(theme.key, 1.05);
     key.position.set(4, -3, 8);
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0x9eb6cc, 0.45);
+    const fill = new THREE.DirectionalLight(theme.fill, 0.4);
     fill.position.set(-5, 4, 2);
     scene.add(fill);
 
     const material = new THREE.MeshStandardMaterial({
-        color: MESH_COLOR,
+        color: theme.mesh,
         metalness: 0.04,
         roughness: 0.58,
         side: THREE.DoubleSide,
@@ -108,9 +124,9 @@ export function createViewport(canvas) {
         polygonOffsetUnits: 1,
     });
     const addedMaterial = new THREE.MeshStandardMaterial({
-        color: ADDED_COLOR,
+        color: theme.added,
         emissive: 0x6a4a00,
-        emissiveIntensity: 0.28,
+        emissiveIntensity: 0.18,
         metalness: 0.02,
         roughness: 0.42,
         side: THREE.DoubleSide,
@@ -122,14 +138,32 @@ export function createViewport(canvas) {
     // Depth-tested so boundary edges on the far side of the scan are
     // hidden by the mesh instead of showing through it.
     const lineMaterial = new THREE.LineBasicMaterial({
-        color: BOUNDARY_COLOR,
+        color: theme.boundary,
         depthTest: true,
         depthWrite: false,
     });
     const nonManifoldLineMaterial = new THREE.LineBasicMaterial({
-        color: NON_MANIFOLD_COLOR,
+        color: theme.nonManifold,
         depthTest: true,
         depthWrite: false,
+    });
+
+    // Follow system light/dark changes live; points materials are
+    // recreated per mesh, so recolour any that exist right now.
+    darkQuery.addEventListener("change", () => {
+        theme = currentTheme();
+        scene.background.set(theme.background);
+        hemi.color.set(theme.hemiSky);
+        hemi.groundColor.set(theme.hemiGround);
+        key.color.set(theme.key);
+        fill.color.set(theme.fill);
+        material.color.set(theme.mesh);
+        addedMaterial.color.set(theme.added);
+        lineMaterial.color.set(theme.boundary);
+        nonManifoldLineMaterial.color.set(theme.nonManifold);
+        if (boundaryPoints) boundaryPoints.material.color.set(theme.boundary);
+        if (nonManifoldPoints) nonManifoldPoints.material.color.set(theme.nonManifold);
+        if (typeof onThemeChange === "function") onThemeChange();
     });
 
     let lastWidth = 0;
@@ -203,7 +237,7 @@ export function createViewport(canvas) {
             const pointsGeometry = new THREE.BufferGeometry();
             pointsGeometry.setAttribute("position", new THREE.BufferAttribute(payload.boundary, 3));
             boundaryPoints = new THREE.Points(pointsGeometry, new THREE.PointsMaterial({
-                color: BOUNDARY_COLOR,
+                color: theme.boundary,
                 size: 4,
                 sizeAttenuation: false,
                 depthTest: true,
@@ -224,7 +258,7 @@ export function createViewport(canvas) {
             pointsGeometry.setAttribute("position",
                 new THREE.BufferAttribute(payload.nonManifold, 3));
             nonManifoldPoints = new THREE.Points(pointsGeometry, new THREE.PointsMaterial({
-                color: NON_MANIFOLD_COLOR,
+                color: theme.nonManifold,
                 size: 5,
                 sizeAttenuation: false,
                 depthTest: true,

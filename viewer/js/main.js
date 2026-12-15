@@ -4,8 +4,8 @@ import { createViewport } from "./view.js";
 
 const beforeCanvas = document.querySelector("#before-canvas");
 const afterCanvas = document.querySelector("#after-canvas");
-const beforeView = createViewport(beforeCanvas);
-const afterView = createViewport(afterCanvas);
+const beforeView = createViewport(beforeCanvas, () => requestRender());
+const afterView = createViewport(afterCanvas, () => requestRender());
 const views = { before: beforeView, after: afterView };
 const loaded = { before: null, after: null };
 let beforeSource = null;
@@ -775,28 +775,134 @@ function readMaxEdges() {
 }
 
 let downloadUrls = [];
+let plyBlobUrl = null;
+let reportBlobUrl = null;
+
+function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function prepareDownloadLinks() {
-    // Real anchors the user clicks directly: a programmatic click and the
-    // File System Access picker are both silently blocked inside the Muse
-    // share frame, which looked like the buttons did nothing. A visible
-    // link can also be right-clicked and saved explicitly.
+    // Layered download paths, because an embedding frame can silently
+    // block each one: (1) real anchors the user clicks directly (also
+    // right-clickable for "Save link as..."), (2) open the blob in a
+    // new tab and save from there, (3) copy as text / manual-copy panel.
+    // A programmatic click and the File System Access picker were both
+    // silently blocked inside the Muse share frame, so neither is used.
     for (const url of downloadUrls) {
         URL.revokeObjectURL(url);
     }
     downloadUrls = [];
+    plyBlobUrl = null;
+    reportBlobUrl = null;
+    document.querySelector("#manual-copy").hidden = true;
     if (!repairDownload) {
         return;
     }
-    const plyUrl = URL.createObjectURL(new Blob([repairDownload.ply], { type: "application/octet-stream" }));
-    const reportUrl = URL.createObjectURL(new Blob([repairDownload.report], { type: "application/json" }));
-    downloadUrls = [plyUrl, reportUrl];
+    plyBlobUrl = URL.createObjectURL(new Blob([repairDownload.ply], { type: "application/octet-stream" }));
+    reportBlobUrl = URL.createObjectURL(new Blob([repairDownload.report], { type: "application/json" }));
+    downloadUrls = [plyBlobUrl, reportBlobUrl];
     const plyLink = document.querySelector("#download-ply");
-    plyLink.href = plyUrl;
+    plyLink.href = plyBlobUrl;
     plyLink.download = repairDownload.outputName;
+    plyLink.textContent = `Download repaired PLY (${formatBytes(repairDownload.ply.byteLength)})`;
     const reportLink = document.querySelector("#download-report");
-    reportLink.href = reportUrl;
+    // The report is small, so a data: URI also works where blob:
+    // downloads are blocked but data: is allowed; keep blob: as the
+    // href (no size limit) and offer data: via the open-tab fallback.
+    reportLink.href = reportBlobUrl;
     reportLink.download = "report.json";
+    reportLink.textContent = `Download report.json (${formatBytes(new Blob([repairDownload.report]).size)})`;
+    document.querySelector("#copy-ply").textContent =
+        `Copy PLY as text (${formatBytes(repairDownload.ply.byteLength)} binary)`;
+}
+
+function openInNewTab(url, label) {
+    if (!url) {
+        setStatus(`No ${label} yet. Run Repair first.`, true);
+        return;
+    }
+    const opened = window.open(url, "_blank", "noopener");
+    if (opened) {
+        setStatus(`Opened the ${label} in a new tab. Save it from there (Ctrl+S / Cmd+S), then rename it if needed.`);
+    } else {
+        setStatus(`The frame blocked opening a new tab too. Right-click the download link and choose “Save link as…”, copy the text instead, or open this viewer directly (not embedded) and repair again.`, true);
+    }
+}
+
+// Clipboard layers: async Clipboard API -> legacy execCommand on a
+// textarea -> leave the text selected in the manual-copy panel for
+// Ctrl+C / Cmd+C. Embedding frames commonly deny clipboard-write, and
+// the async API also rejects when the document is not focused.
+async function copyTextLayered(text, label) {
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(text);
+            document.querySelector("#manual-copy").hidden = true;
+            setStatus(`${label} copied to the clipboard (${formatBytes(new Blob([text]).size)}).`);
+            return true;
+        } catch (error) {
+            // fall through to the textarea layers
+        }
+    }
+    const panel = document.querySelector("#manual-copy");
+    const area = document.querySelector("#manual-copy-text");
+    area.value = text;
+    panel.hidden = false;
+    area.focus();
+    area.select();
+    let copied = false;
+    try {
+        copied = document.execCommand("copy");
+    } catch (error) {
+        copied = false;
+    }
+    if (copied) {
+        setStatus(`${label} copied to the clipboard (${formatBytes(new Blob([text]).size)}).`);
+        return true;
+    }
+    document.querySelector("#manual-copy-note").textContent =
+        `Copy was blocked by the frame. The ${label} text below is selected: press Ctrl+C (or Cmd+C on Mac) to copy it manually, then paste it into a file.`;
+    setStatus(`Copy was blocked by the frame. The ${label} is selected in the panel below: press Ctrl+C / Cmd+C.`, true);
+    return false;
+}
+
+// ASCII PLY built from the displayed After mesh, for copy-as-text. The
+// downloadable PLY stays binary; this text form is larger and float32
+// precision, but pastes into a .ply file that CAD tools can read.
+function afterMeshAsAsciiPly() {
+    const mesh = loaded.after;
+    if (!mesh || !mesh.positions || !mesh.indices) {
+        return null;
+    }
+    const vertexCount = mesh.positions.length / 3;
+    const faceCount = mesh.indices.length / 3;
+    const hasAdded = Boolean(mesh.added && mesh.added.length === faceCount);
+    const lines = [
+        "ply",
+        "format ascii 1.0",
+        "comment MeshReady viewer copy-as-text (float32)",
+        `element vertex ${vertexCount}`,
+        "property float x",
+        "property float y",
+        "property float z",
+        `element face ${faceCount}`,
+        "property list uchar int vertex_indices",
+    ];
+    if (hasAdded) {
+        lines.push("property int added");
+    }
+    lines.push("end_header");
+    for (let i = 0; i < vertexCount; i += 1) {
+        lines.push(`${mesh.positions[i * 3]} ${mesh.positions[i * 3 + 1]} ${mesh.positions[i * 3 + 2]}`);
+    }
+    for (let f = 0; f < faceCount; f += 1) {
+        const base = `3 ${mesh.indices[f * 3]} ${mesh.indices[f * 3 + 1]} ${mesh.indices[f * 3 + 2]}`;
+        lines.push(hasAdded ? `${base} ${mesh.added[f] ? 1 : 0}` : base);
+    }
+    return lines.join("\n") + "\n";
 }
 
 async function runRepair() {
@@ -903,17 +1009,54 @@ document.querySelector("#repair").addEventListener("click", () => {
 document.querySelector("#cancel-repair").addEventListener("click", () => {
     terminateRepairWorker();
 });
-document.querySelector("#copy-report").addEventListener("click", async () => {
+document.querySelector("#copy-report").addEventListener("click", () => {
     if (!repairDownload) {
         return;
     }
-    try {
-        await navigator.clipboard.writeText(repairDownload.report);
-        setStatus("Report copied to the clipboard.");
-    } catch (error) {
-        setStatus("Copy was blocked in this frame. The report is shown in the Report panel.", true);
-    }
+    copyTextLayered(repairDownload.report, "Report");
 });
+document.querySelector("#copy-ply").addEventListener("click", () => {
+    if (!repairDownload) {
+        return;
+    }
+    const text = afterMeshAsAsciiPly();
+    if (!text) {
+        setStatus("No repaired mesh is displayed, so there is no PLY text to copy. Run Repair first.", true);
+        return;
+    }
+    const size = new Blob([text]).size;
+    if (size > 8 * 1024 * 1024) {
+        setStatus(`The PLY as text would be ${formatBytes(size)}, too large to copy reliably (clipboard and paste limits). Use the download link, open it in a new tab, or run the meshready command-line tool instead.`, true);
+        return;
+    }
+    if (size > 2 * 1024 * 1024) {
+        setStatus(`Copying ${formatBytes(size)} of PLY text; large pastes can be slow or truncated by the receiving app.`);
+    }
+    copyTextLayered(text, "PLY");
+});
+document.querySelector("#open-ply").addEventListener("click", () => openInNewTab(plyBlobUrl, "repaired PLY"));
+document.querySelector("#open-report").addEventListener("click", () => {
+    // Small report: a data: URI tab survives some frames that block blob:.
+    if (repairDownload && repairDownload.report.length < 512 * 1024) {
+        const dataUrl = "data:application/json;charset=utf-8," + encodeURIComponent(repairDownload.report);
+        const opened = window.open(dataUrl, "_blank", "noopener");
+        if (opened) {
+            setStatus("Opened report.json in a new tab. Save it from there (Ctrl+S / Cmd+S).");
+            return;
+        }
+    }
+    openInNewTab(reportBlobUrl, "report");
+});
+document.querySelector("#manual-copy-select").addEventListener("click", () => {
+    const area = document.querySelector("#manual-copy-text");
+    area.focus();
+    area.select();
+});
+for (const id of ["#download-ply", "#download-report"]) {
+    document.querySelector(id).addEventListener("click", () => {
+        setStatus("Download requested. If nothing arrives in your downloads folder, the embedding frame blocked it: right-click the link and choose “Save link as…”, or use “Open in new tab” / copy instead.");
+    });
+}
 
 window.__meshreadyBooted = true;
 applyDisplay();
