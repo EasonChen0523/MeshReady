@@ -77,8 +77,9 @@ void print_usage(std::ostream& out) {
            "  --fill-holes <max_boundary_edges>\n"
            "                                   Fill boundary loops of at most this\n"
            "                                   many edges. Off unless this flag is\n"
-           "                                   set. 32 is a starting value for small\n"
-           "                                   holes. At most 512; larger values are\n"
+           "                                   set. 128 is a starting value for the\n"
+           "                                   small holes of an intraoral scan. At\n"
+           "                                   most 512; larger values are\n"
            "                                   rejected, and loops longer than 512\n"
            "                                   edges are skipped. When the mesh has\n"
            "                                   more than one boundary, the largest\n"
@@ -86,7 +87,10 @@ void print_usage(std::ostream& out) {
            "                                   not forced shut. Loops that touch\n"
            "                                   non-manifold vertices or edges are\n"
            "                                   skipped. Keep the value below the\n"
-           "                                   outer boundary length.\n"
+           "                                   outer boundary length. Dangling\n"
+           "                                   sliver triangles on the rims of holes\n"
+           "                                   that will be filled are removed\n"
+           "                                   first.\n"
            "  --mark-added                     On PLY output, write a per-face uchar\n"
            "                                   property named added. 0 is a face that\n"
            "                                   was already in the input. 1 is a face\n"
@@ -504,6 +508,7 @@ int run(int argc, char** argv) {
         std::cout << "holes_skipped: " << fill_report.holes_skipped << "\n";
         std::cout << "faces_added: " << fill_report.faces_added << "\n";
         std::cout << "vertices_added: " << fill_report.vertices_added << "\n";
+        std::cout << "rim_spike_faces_removed: " << fill_report.rim_spike_faces_removed << "\n";
         std::cout << "largest_boundary_preserved: "
                   << (fill_report.largest_boundary_preserved ? "yes" : "no") << "\n";
         for (const meshready::SkippedBoundary& skipped : fill_report.skipped) {

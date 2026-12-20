@@ -25,6 +25,9 @@ struct RepairReport {
     int holes_skipped = 0;
     int faces_added = 0;
     int vertices_added = 0;
+    // Dangling sliver triangles removed from hole rims before filling (see
+    // fill_small_holes).
+    int rim_spike_faces_removed = 0;
     // True when the largest boundary loop is still present in the mesh
     // after repair. Despite the name, this does not necessarily mean the
     // loop was deliberately preserved: it is also true when the largest
@@ -117,6 +120,19 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // patch cannot be inserted, is skipped as the outer boundary instead of
 // being reported as degenerate. Loops that touch a non-manifold edge or
 // vertex are skipped.
+//
+// Before filling, when there are two or more loops, dangling sliver
+// triangles on the rims of loops that will be filled are removed: a face
+// whose corner on the rim has no other incident face and which hangs off the
+// surface by its opposite edge. Scanner noise leaves these at hole rims, and
+// a patch built against one either cannot be inserted or folds along it.
+// Each removal shortens its loop by one edge; chained spikes are removed in
+// up to three rounds. The tip vertices they leave unused are dropped. The
+// count is rim_spike_faces_removed. The largest loop, loops longer than
+// max_boundary_edges, three-edge loops and lone loops are not touched.
+//
+// With two or more loops, a patch triangle may not use an edge the mesh
+// already has as a diagonal; such a patch could not be inserted.
 //
 // Each filled loop is reversed to match the winding of the neighboring faces
 // and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted

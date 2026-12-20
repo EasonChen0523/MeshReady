@@ -430,6 +430,7 @@ function showReport(text, filename, extras = null) {
                 ["holes_skipped", "Holes skipped"],
                 ["faces_added", "Faces added"],
                 ["vertices_added", "Vertices added"],
+                ["rim_spike_faces_removed", "Rim spikes removed"],
                 ["largest_boundary_preserved", "Largest boundary kept"],
             ]) {
                 if (fill[key] !== undefined) {
