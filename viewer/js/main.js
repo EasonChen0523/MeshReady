@@ -15,6 +15,12 @@ let repairDownload = null;
 const statusEl = document.querySelector("#status");
 const addedHint = document.querySelector("#added-hint");
 const reportBody = document.querySelector("#report-body");
+const verdictEl = document.querySelector("#verdict");
+const diagnosisBody = document.querySelector("#diagnosis-body");
+const repairButton = document.querySelector("#repair");
+const afterPane = document.querySelector("#after-pane");
+const compareEl = document.querySelector("#compare");
+const compareSlider = document.querySelector("#compare-slider");
 
 const display = {
     wireframe: false,
@@ -109,6 +115,221 @@ function applyDisplay() {
     requestRender();
 }
 
+// Icon-first diagnosis (step 2) and result (step 4): a traffic-light
+// verdict badge plus a grid of icon cards -- big number, 2-3 word label,
+// status colour. All explanation lives in title tooltips, not on screen.
+// Numbers come from the parse worker's load-time diagnosis; after Repair
+// the C++ checklist in step 4 is authoritative.
+const ICON_PATHS = {
+    // Ring with a gap: a hole in the surface.
+    holes: '<path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5"/><path d="M15.5 4.5l5 5M20.5 4.5l-5 5"/>',
+    // Closed ring: boundary loops.
+    loops: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+    // Open polyline with end dots: boundary edges.
+    boundary: '<path d="M4 18L9 7l5 7 6-8"/><circle cx="4" cy="18" r="1.8" fill="currentColor" stroke="none"/><circle cx="20" cy="6" r="1.8" fill="currentColor" stroke="none"/>',
+    // Main piece plus a detached fragment: floating components.
+    floating: '<path d="M3 17L9 6l6 11z"/><path d="M16.5 5.5l4 6.5h-8z"/>',
+    // Two overlapping dots: duplicate points.
+    duplicates: '<circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/>',
+    // Three faces sharing one edge: non-manifold.
+    nonManifold: '<path d="M12 12V3.5M12 12l7.5 6M12 12l-7.5 6"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+    // Box outline: closed shell (check/cross is the big value).
+    shell: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    // Triangle mesh: faces.
+    faces: '<path d="M12 4l8 15H4z"/><path d="M12 4v15M4 19l8-7.5L20 19"/>',
+    // Dots joined by lines: vertices.
+    vertices: '<path d="M6 18L12 6l6 12M6 18h12"/><circle cx="6" cy="18" r="2" fill="currentColor" stroke="none"/><circle cx="12" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="18" cy="18" r="2" fill="currentColor" stroke="none"/>',
+    check: '<path d="M4.5 12.5l5 5L19.5 6.5"/>',
+    cross: '<path d="M6 6l12 12M18 6L6 18"/>',
+    arrow: '<path d="M4 12h15M14 6l6 6-6 6"/>',
+};
+
+function svgIcon(name, className = "") {
+    const span = document.createElement("span");
+    span.className = `check-icon ${className}`.trim();
+    span.setAttribute("aria-hidden", "true");
+    span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ` +
+        `stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name]}</svg>`;
+    return span;
+}
+
+function fmtCount(value) {
+    return Number.isFinite(value) ? value.toLocaleString("en-US") : "—";
+}
+
+// One check = one card: icon + short label on top, big number below,
+// status colour on the left edge and icon. Detail goes in the tooltip.
+function checkCard({ icon, label, value, status = "info", tooltip = "", iconClass = "", wide = false }) {
+    const card = document.createElement("div");
+    card.className = `check-card status-${status}${wide ? " check-wide" : ""}`;
+    if (tooltip) {
+        card.title = tooltip;
+    }
+    const head = document.createElement("div");
+    head.className = "check-head";
+    head.appendChild(svgIcon(icon, iconClass));
+    const labelEl = document.createElement("span");
+    labelEl.className = "check-label";
+    labelEl.textContent = label;
+    head.appendChild(labelEl);
+    const valueEl = document.createElement("div");
+    valueEl.className = "check-value";
+    if (typeof value === "string" || typeof value === "number") {
+        valueEl.textContent = String(value);
+    } else {
+        valueEl.appendChild(value);
+    }
+    card.append(head, valueEl);
+    return card;
+}
+
+// Big before -> after numbers for the result cards.
+function beforeAfter(before, after) {
+    const wrap = document.createElement("span");
+    wrap.className = "before-after";
+    const beforeEl = document.createElement("span");
+    beforeEl.className = "ba-before";
+    beforeEl.textContent = before;
+    const afterEl = document.createElement("span");
+    afterEl.className = "ba-after";
+    afterEl.textContent = after;
+    wrap.append(beforeEl, svgIcon("arrow", "ba-arrow"), afterEl);
+    return wrap;
+}
+
+// Traffic-light verdict: coloured dot + one short phrase, no paragraph.
+function verdictBadge(phrase, kind, tooltip = "") {
+    const badge = document.createElement("span");
+    badge.className = `verdict-badge verdict-${kind}`;
+    if (tooltip) {
+        badge.title = tooltip;
+    }
+    const dot = document.createElement("span");
+    dot.className = "verdict-dot";
+    dot.setAttribute("aria-hidden", "true");
+    badge.append(dot, document.createTextNode(phrase));
+    return badge;
+}
+
+function renderDiagnosis(mesh, filename) {
+    const d = mesh.diagnosis;
+    diagnosisBody.replaceChildren();
+    verdictEl.replaceChildren();
+    if (!d) {
+        verdictEl.appendChild(verdictBadge("Unavailable", "bad",
+            "Diagnosis unavailable for this mesh."));
+        return;
+    }
+    // One boundary loop is the open scan boundary itself; extra loops
+    // are holes. A closed shell has no loops at all.
+    const holes = Math.max(d.boundaryLoops - 1, 0);
+    const problems = holes + d.floatingFragments + d.duplicateVertices + d.nonManifoldEdges;
+    if (d.closedShell) {
+        verdictEl.appendChild(verdictBadge("Closed shell", "ok",
+            "No holes, no floating fragments, no non-manifold edges. Nothing to repair."));
+    } else if (problems === 0) {
+        verdictEl.appendChild(verdictBadge("Clean", "ok",
+            "No problems found; repair should change nothing. " +
+            "One open boundary is normal for an intraoral scan."));
+    } else {
+        verdictEl.appendChild(verdictBadge("Repairable", "warn",
+            "Problems found (see cards). Press Repair in step 3; " +
+            "the largest true boundary stays open."));
+    }
+    const grid = document.createElement("div");
+    grid.className = "check-grid";
+    grid.append(
+        checkCard({
+            icon: "holes", label: "Holes", value: fmtCount(holes),
+            status: holes > 0 ? "warn" : "ok", iconClass: "icon-boundary",
+            tooltip: `Boundary loops beyond the open scan boundary: ${d.boundaryLoops} loops total. ` +
+                "Small holes are filled by Repair; the largest true boundary is kept open.",
+        }),
+        checkCard({
+            icon: "loops", label: "Boundary loops", value: fmtCount(d.boundaryLoops),
+            status: d.boundaryLoops === 0 ? "ok" : (d.boundaryLoops === 1 ? "info" : "warn"),
+            iconClass: "icon-boundary",
+            tooltip: "Loops of edges used by exactly one triangle (red on the model). " +
+                "One loop is the open edge of an intraoral scan and is expected.",
+        }),
+        checkCard({
+            icon: "boundary", label: "Boundary edges", value: fmtCount(d.boundaryEdges),
+            status: d.boundaryEdges === 0 ? "ok" : (holes > 0 ? "warn" : "info"),
+            iconClass: "icon-boundary",
+            tooltip: "Edges used by exactly one triangle (red on the model). " +
+                "An open intraoral scan always has boundary edges along its true edge.",
+        }),
+        checkCard({
+            icon: "floating", label: "Floating", value: fmtCount(d.floatingFragments),
+            status: d.floatingFragments > 0 ? "warn" : "ok",
+            tooltip: `${d.components} separate component(s) total. Floating fragments ` +
+                "(tongue, cheek, scan debris) are removed only if you enable " +
+                "“Remove floating” in Advanced options.",
+        }),
+        checkCard({
+            icon: "duplicates", label: "Duplicates", value: fmtCount(d.duplicateVertices),
+            status: d.duplicateVertices > 0 ? "warn" : "ok",
+            tooltip: `Exact duplicate points (${d.duplicateGroups} group(s)). ` +
+                "PLY seams duplicate points on purpose; weld only via Advanced options. " +
+                "Near-duplicates are counted in the step 4 report.",
+        }),
+        checkCard({
+            icon: "nonManifold", label: "Non-manifold", value: fmtCount(d.nonManifoldEdges),
+            status: d.nonManifoldEdges > 0 ? "bad" : "ok", iconClass: "icon-non-manifold",
+            tooltip: "Edges shared by three or more triangles, or two in the same " +
+                "direction (pink on the model). Fix via Advanced options.",
+        }),
+        checkCard({
+            icon: "shell", label: "Closed shell", value: d.closedShell ? "✓" : "✕",
+            status: d.closedShell ? "ok" : "info",
+            tooltip: d.closedShell
+                ? "Watertight: no boundary loops, no non-manifold edges."
+                : "Not closed. An open intraoral scan surface is expected to stay open: " +
+                    "the largest true boundary is preserved on purpose and is not by itself a defect.",
+        }),
+        checkCard({
+            icon: "faces", label: "Faces · Vertices",
+            value: `${fmtCount(d.faces)} · ${fmtCount(d.vertices)}`,
+            status: "info", wide: true,
+            tooltip: `${d.faces} triangles, ${d.vertices} vertices.`,
+        }),
+    );
+    diagnosisBody.appendChild(grid);
+}
+
+// Before/after wipe: the After pane is stacked over Before and clipped
+// from the left by the slider, so dragging reveals After on the right.
+// Both canvases are the same size and the cameras are linked, so the two
+// meshes line up exactly.
+function applyCompare() {
+    const value = Number(compareSlider.value);
+    afterPane.style.clipPath = `inset(0 0 0 ${value}%)`;
+    requestRender();
+}
+
+function setCompareVisible(visible) {
+    afterPane.hidden = !visible;
+    compareEl.hidden = !visible;
+    if (visible) {
+        compareSlider.value = "50";
+        applyCompare();
+    }
+    requestRender();
+}
+
+// A new Before mesh invalidates the old result: clear After, downloads,
+// and the report so step 4 never shows a stale repair.
+function clearResult() {
+    loaded.after = null;
+    repairDownload = null;
+    setCompareVisible(false);
+    document.querySelector("#download-bar").hidden = true;
+    document.querySelector("#result-empty").hidden = false;
+    document.querySelector("#after-meta").textContent = "";
+    reportBody.replaceChildren();
+    refreshHint();
+}
+
 function showMesh(slot, mesh, filename) {
     loaded[slot] = mesh;
     views[slot].setMesh({
@@ -118,7 +339,9 @@ function showMesh(slot, mesh, filename) {
         boundary: mesh.boundary,
         nonManifold: mesh.nonManifold,
     });
-    document.querySelector(`#${slot}-meta`).textContent = meshSummary(mesh, filename);
+    const metaEl = document.querySelector(`#${slot}-meta`);
+    metaEl.textContent = filename;
+    metaEl.title = meshSummary(mesh, filename);
     refreshHint();
     requestRender();
 }
@@ -184,7 +407,7 @@ function parseMeshInWorker(buffer, filename) {
 async function loadMeshFile(slot, file) {
     const name = file.name || "mesh";
     if (name.toLowerCase().endsWith(".json")) {
-        setStatus("JSON reports go in the report panel.", true);
+        setStatus("That is a report, not a mesh. Load it under Advanced options, or drop an STL/PLY mesh.", true);
         return;
     }
     if (file.size > MAX_MESH_BYTES) {
@@ -208,7 +431,16 @@ async function loadMeshFile(slot, file) {
             beforeGeneration += 1;
         }
         showMesh(slot, parsed, name);
-        setStatus(`Loaded ${name} into ${slot === "before" ? "Before" : "After"}.`);
+        if (slot === "before") {
+            document.body.classList.add("loaded");
+            clearResult();
+            renderDiagnosis(parsed, name);
+            repairButton.disabled = false;
+            setStatus(`Loaded ${name}. Diagnosis is in step 2; press Repair when ready.`);
+        } else {
+            setCompareVisible(true);
+            setStatus(`Loaded ${name} as the After mesh. Drag the slider to compare.`);
+        }
         fit();
     } catch (error) {
         setStatus(error.message || "Could not read that mesh.", true);
@@ -235,50 +467,44 @@ function addRow(list, label, value) {
 }
 
 
-// Before/after health-check table from the report's checklist section.
-// Status judges the After side: pass when the problem count is gone,
-// warn when it remains. Boundary rows are the exception: an intraoral
-// scan is an open surface, so a remaining boundary is expected (the
-// largest true boundary is preserved on purpose) and is marked as such
-// instead of as a failure.
-function checklistStatus(row, before, after, data) {
-    const value = after[row.key];
-    if (!Number.isFinite(value)) {
-        return ["—", "info"];
+// Step 4 result: same icon cards as step 2, big before -> after numbers.
+// Status judges the After side. Boundary rows are the exception: an
+// intraoral scan is an open surface, so a remaining boundary is expected
+// (largest true boundary preserved) and stays neutral, not a failure.
+// Explanation lives in tooltips; the full report detail is collapsed
+// under "Details" in showReport.
+function resultStatus(key, afterValue, data) {
+    if (!Number.isFinite(afterValue)) {
+        return "info";
     }
-    switch (row.key) {
-    case "non_manifold_edges":
-        return value === 0 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
+    switch (key) {
+    case "holes":
+        return afterValue === 0 ? "ok" : "warn";
+    case "floating":
     case "exact_duplicate_vertices":
     case "near_duplicate_vertices":
-        return value === 0 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
-    case "components":
-        return value === 1 ? ["✓ pass", "pass"] : ["⚠ warn", "warn"];
+        return afterValue === 0 ? "ok" : "warn";
+    case "non_manifold_edges":
+        return afterValue === 0 ? "ok" : "bad";
     case "boundary_loops":
     case "boundary_edges": {
-        if (value === 0) {
-            return ["✓ pass", "pass"];
+        if (afterValue === 0) {
+            return "ok";
         }
         const fill = data.repairs && data.repairs.fill_small_holes;
         if (fill && typeof fill === "object" && fill.largest_boundary_preserved) {
-            return ["open, expected", "info"];
+            return "info";
         }
-        return ["⚠ open", "warn"];
+        return "warn";
     }
     default:
-        return ["—", "info"];
+        return "info";
     }
 }
 
-function duplicateValue(side, key) {
+function duplicateCount(side, key) {
     const duplicates = side && side.duplicate_points;
-    if (!duplicates || !Number.isFinite(duplicates[key])) {
-        return "—";
-    }
-    const groupsKey = key.replace("_vertices", "_groups");
-    return Number.isFinite(duplicates[groupsKey])
-        ? `${duplicates[key]} (${duplicates[groupsKey]} groups)`
-        : String(duplicates[key]);
+    return duplicates && Number.isFinite(duplicates[key]) ? duplicates[key] : NaN;
 }
 
 function renderChecklist(data) {
@@ -290,72 +516,117 @@ function renderChecklist(data) {
         ? after.closed_shell
         : Number(after.faces) > 0 && Number(after.boundary_loops) === 0 &&
             Number(after.non_manifold_edges) === 0;
-    const banner = document.createElement("div");
-    banner.className = "closed-shell";
-    const heading = document.createElement("strong");
-    heading.textContent = `Closed shell: ${closed ? "yes" : "no"}`;
-    const note = document.createElement("span");
-    note.className = "note";
-    note.textContent = closed
-        ? "No boundary loops and no non-manifold edges."
-        : "An open intraoral scan surface is expected to stay open: the largest true " +
-            "boundary is preserved on purpose and is not by itself a defect.";
-    banner.append(heading, note);
-    wrap.appendChild(banner);
+    const closedTooltip = closed
+        ? "Closed shell: no boundary loops and no non-manifold edges."
+        : "Not a closed shell. An open intraoral scan surface is expected to stay open: " +
+            "the largest true boundary is preserved on purpose and is not by itself a defect.";
     if (!checklist || !checklist.before || !checklist.after) {
+        // Old report without a checklist: verdict + closed-shell card only.
+        const badgeRow = document.createElement("p");
+        badgeRow.className = "verdict";
+        badgeRow.appendChild(verdictBadge(closed ? "Closed shell" : "Open scan",
+            closed ? "ok" : "info", closedTooltip));
+        const grid = document.createElement("div");
+        grid.className = "check-grid";
+        grid.appendChild(checkCard({
+            icon: "shell", label: "Closed shell", value: closed ? "✓" : "✕",
+            status: closed ? "ok" : "info", tooltip: closedTooltip, wide: true,
+        }));
+        wrap.append(badgeRow, grid);
         return wrap;
     }
     const before = checklist.before;
-    const rows = [
-        { key: "vertices", label: "Vertices" },
-        { key: "faces", label: "Faces" },
-        { key: "boundary_loops", label: "Boundary loops" },
-        { key: "boundary_edges", label: "Boundary edges" },
-        { key: "non_manifold_edges", label: "Non-manifold edges" },
-        { key: "exact_duplicate_vertices", label: "Duplicate points (exact)", duplicate: true },
-        { key: "near_duplicate_vertices", label: "Duplicate points (near)", duplicate: true },
-        { key: "components", label: "Components" },
-    ];
-    const table = document.createElement("table");
-    table.className = "checklist";
-    const head = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    for (const text of ["Check", "Before", "After", "Status"]) {
-        const cell = document.createElement("th");
-        cell.textContent = text;
-        headRow.appendChild(cell);
+    const holesOf = (side) => Math.max((side.boundary_loops || 0) - 1, 0);
+    const remaining = holesOf(after) + Math.max((after.components || 1) - 1, 0) +
+        (duplicateCount(after, "exact_duplicate_vertices") || 0) +
+        (duplicateCount(after, "near_duplicate_vertices") || 0) +
+        (after.non_manifold_edges || 0);
+    const badgeRow = document.createElement("p");
+    badgeRow.className = "verdict";
+    if (closed) {
+        badgeRow.appendChild(verdictBadge("Closed shell", "ok", closedTooltip));
+    } else if (remaining === 0) {
+        badgeRow.appendChild(verdictBadge("Repaired", "ok",
+            "All counted problems are gone. The open scan boundary stays open on purpose."));
+    } else {
+        badgeRow.appendChild(verdictBadge("Partly repaired", "warn",
+            "Some problems remain (amber/red cards). Advanced options in step 3 " +
+            "cover floating fragments, duplicates, and non-manifold edges."));
     }
-    head.appendChild(headRow);
-    table.appendChild(head);
-    const body = document.createElement("tbody");
-    const flatAfter = {
-        ...after,
-        exact_duplicate_vertices: after.duplicate_points
-            ? after.duplicate_points.exact_duplicate_vertices : undefined,
-        near_duplicate_vertices: after.duplicate_points
-            ? after.duplicate_points.near_duplicate_vertices : undefined,
-    };
-    for (const row of rows) {
-        const tr = document.createElement("tr");
-        const label = document.createElement("td");
-        label.textContent = row.label;
-        const beforeCell = document.createElement("td");
-        beforeCell.textContent = row.duplicate
-            ? duplicateValue(before, row.key)
-            : (Number.isFinite(before[row.key]) ? String(before[row.key]) : "—");
-        const afterCell = document.createElement("td");
-        afterCell.textContent = row.duplicate
-            ? duplicateValue(after, row.key)
-            : (Number.isFinite(after[row.key]) ? String(after[row.key]) : "—");
-        const [statusText, statusKind] = checklistStatus(row, before, flatAfter, data);
-        const status = document.createElement("td");
-        status.className = `status status-${statusKind}`;
-        status.textContent = statusText;
-        tr.append(label, beforeCell, afterCell, status);
-        body.appendChild(tr);
-    }
-    table.appendChild(body);
-    wrap.appendChild(table);
+    wrap.appendChild(badgeRow);
+
+    const grid = document.createElement("div");
+    grid.className = "check-grid";
+    const ba = (b, a) => beforeAfter(fmtCount(b), fmtCount(a));
+    grid.append(
+        checkCard({
+            icon: "holes", label: "Holes", value: ba(holesOf(before), holesOf(after)),
+            status: resultStatus("holes", holesOf(after), data), iconClass: "icon-boundary",
+            tooltip: "Boundary loops beyond the open scan boundary, before -> after.",
+        }),
+        checkCard({
+            icon: "loops", label: "Boundary loops",
+            value: ba(before.boundary_loops, after.boundary_loops),
+            status: resultStatus("boundary_loops", after.boundary_loops, data),
+            iconClass: "icon-boundary",
+            tooltip: "One remaining loop is the open edge of the scan, kept on purpose.",
+        }),
+        checkCard({
+            icon: "boundary", label: "Boundary edges",
+            value: ba(before.boundary_edges, after.boundary_edges),
+            status: resultStatus("boundary_edges", after.boundary_edges, data),
+            iconClass: "icon-boundary",
+            tooltip: "Edges used by exactly one triangle (red), before -> after.",
+        }),
+        checkCard({
+            icon: "floating", label: "Floating",
+            value: ba(Math.max((before.components || 1) - 1, 0),
+                Math.max((after.components || 1) - 1, 0)),
+            status: resultStatus("floating", Math.max((after.components || 1) - 1, 0), data),
+            tooltip: `Separate components: ${before.components} -> ${after.components}. ` +
+                "Floating fragments are removed only with “Remove floating” enabled.",
+        }),
+        checkCard({
+            icon: "duplicates", label: "Duplicates exact",
+            value: ba(duplicateCount(before, "exact_duplicate_vertices"),
+                duplicateCount(after, "exact_duplicate_vertices")),
+            status: resultStatus("exact_duplicate_vertices",
+                duplicateCount(after, "exact_duplicate_vertices"), data),
+            tooltip: "Vertices at exactly the same position, before -> after. " +
+                "PLY seams duplicate points on purpose.",
+        }),
+        checkCard({
+            icon: "duplicates", label: "Duplicates near",
+            value: ba(duplicateCount(before, "near_duplicate_vertices"),
+                duplicateCount(after, "near_duplicate_vertices")),
+            status: resultStatus("near_duplicate_vertices",
+                duplicateCount(after, "near_duplicate_vertices"), data),
+            tooltip: "Extra vertices a weld at the report epsilon would merge, before -> after.",
+        }),
+        checkCard({
+            icon: "nonManifold", label: "Non-manifold",
+            value: ba(before.non_manifold_edges, after.non_manifold_edges),
+            status: resultStatus("non_manifold_edges", after.non_manifold_edges, data),
+            iconClass: "icon-non-manifold",
+            tooltip: "Edges shared by 3+ triangles or two in the same direction (pink), before -> after.",
+        }),
+        checkCard({
+            icon: "shell", label: "Closed shell",
+            value: beforeAfter(before.closed_shell ? "✓" : "✕", closed ? "✓" : "✕"),
+            status: closed ? "ok" : "info", tooltip: closedTooltip,
+        }),
+        checkCard({
+            icon: "faces", label: "Faces",
+            value: ba(before.faces, after.faces), status: "info",
+            tooltip: "Triangle count, before -> after. Hole filling adds faces (amber).",
+        }),
+        checkCard({
+            icon: "vertices", label: "Vertices",
+            value: ba(before.vertices, after.vertices), status: "info",
+            tooltip: "Vertex count, before -> after.",
+        }),
+    );
+    wrap.appendChild(grid);
     return wrap;
 }
 
@@ -429,8 +700,8 @@ function showReport(text, filename, extras = null) {
                 ["holes_filled", "Holes filled"],
                 ["holes_skipped", "Holes skipped"],
                 ["faces_added", "Faces added"],
-                ["vertices_added", "Vertices added"],
                 ["rim_spike_faces_removed", "Rim spikes removed"],
+                ["vertices_added", "Vertices added"],
                 ["largest_boundary_preserved", "Largest boundary kept"],
             ]) {
                 if (fill[key] !== undefined) {
@@ -490,7 +761,13 @@ function showReport(text, filename, extras = null) {
         clearReport("That JSON has no MeshReady stats.");
         return false;
     }
-    reportBody.appendChild(list);
+    const details = document.createElement("details");
+    details.className = "advanced report-details";
+    const summary = document.createElement("summary");
+    summary.textContent = "Details";
+    details.append(summary, list);
+    reportBody.appendChild(details);
+    document.querySelector("#result-empty").hidden = true;
     if (!(extras && Number.isFinite(extras.elapsedMs))) {
         setStatus(`Loaded report ${filename}.`);
     }
@@ -500,7 +777,7 @@ function showReport(text, filename, extras = null) {
 async function loadReportFile(file) {
     const name = file.name || "report.json";
     if (!name.toLowerCase().endsWith(".json") && file.type && !file.type.includes("json")) {
-        setStatus("Drop STL or PLY files on Before or After.", true);
+        setStatus("Drop an STL or PLY mesh on the drop zone in step 1.", true);
         return;
     }
     try {
@@ -535,7 +812,9 @@ function fit() {
     const size = box.getSize(new THREE.Vector3());
     const radius = Math.max(size.length() * 0.5, 1e-3);
     const fov = (beforeView.camera.fov * Math.PI) / 180;
-    const aspect = Math.min(beforeView.camera.aspect || 1, afterView.camera.aspect || 1);
+    const aspect = afterPane.hidden
+        ? (beforeView.camera.aspect || 1)
+        : Math.min(beforeView.camera.aspect || 1, afterView.camera.aspect || 1);
     const distance = (radius / Math.sin(fov / 2)) * (aspect < 1 ? 1 / aspect : 1) * 1.15;
     const position = new THREE.Vector3(
         center.x + distance * 0.7,
@@ -581,9 +860,8 @@ function bindFileInput(input, onFile) {
     });
 }
 
-bindDrop(document.querySelector("#before-pane"), (file) => loadMeshFile("before", file));
-bindDrop(document.querySelector("#after-pane"), (file) => loadMeshFile("after", file));
-bindDrop(document.querySelector("#report-pane"), loadReportFile);
+bindDrop(document.querySelector("#drop-zone"), (file) => loadMeshFile("before", file));
+bindDrop(document.querySelector("#stage"), (file) => loadMeshFile("before", file));
 bindFileInput(document.querySelector("#before-file"), (file) => loadMeshFile("before", file));
 bindFileInput(document.querySelector("#after-file"), (file) => loadMeshFile("after", file));
 bindFileInput(document.querySelector("#report-file"), loadReportFile);
@@ -637,6 +915,7 @@ document.querySelector("#focus-holes").addEventListener("click", () => {
 document.querySelector("#load-demo").addEventListener("click", () => {
     loadDemo();
 });
+compareSlider.addEventListener("input", applyCompare);
 
 async function fetchBuffer(url) {
     const response = await fetch(url);
@@ -649,30 +928,19 @@ async function fetchBuffer(url) {
 async function loadDemo() {
     setStatus("Loading the synthetic demo…");
     try {
-        const [beforeBuffer, afterBuffer, reportText] = await Promise.all([
-            fetchBuffer("demo/before.ply"),
-            fetchBuffer("demo/after.ply"),
-            fetch("demo/report.json").then((response) => {
-                if (!response.ok) {
-                    throw new Error(`Could not fetch demo/report.json (${response.status}).`);
-                }
-                return response.text();
-            }),
-        ]);
-        const [before, after] = await Promise.all([
-            parseMeshInWorker(beforeBuffer, "before.ply"),
-            parseMeshInWorker(afterBuffer, "after.ply"),
-        ]);
+        const beforeBuffer = await fetchBuffer("demo/before.ply");
+        const before = await parseMeshInWorker(beforeBuffer, "before.ply");
         beforeSource = { bytes: beforeBuffer, filename: "before.ply" };
         beforeGeneration += 1;
         showMesh("before", before, "before.ply");
-        showMesh("after", after, "after.ply");
-        showReport(reportText, "report.json");
+        document.body.classList.add("loaded");
+        clearResult();
+        renderDiagnosis(before, "before.ply");
+        repairButton.disabled = false;
         fit();
-        setStatus("Loaded the synthetic demo. The grid patch is not a scan, and nothing was uploaded.");
+        setStatus("Demo loaded: a synthetic patch with two small holes, not a scan. Press Repair in step 3.");
         requestAnimationFrame(() => {
             beforeView.render();
-            afterView.render();
             requestAnimationFrame(() => {
                 window.__meshreadyReady = true;
             });
@@ -850,6 +1118,7 @@ async function copyTextLayered(text, label) {
     }
     const panel = document.querySelector("#manual-copy");
     const area = document.querySelector("#manual-copy-text");
+    document.querySelector("#download-help").open = true;
     area.value = text;
     panel.hidden = false;
     area.focus();
@@ -913,7 +1182,7 @@ async function runRepair() {
         return;
     }
     if (!beforeSource) {
-        setStatus("Load a mesh in Before before repairing.", true);
+        setStatus("Load a mesh in step 1 before repairing.", true);
         return;
     }
     if (beforeSource.bytes.byteLength > MAX_MESH_BYTES) {
@@ -932,7 +1201,7 @@ async function runRepair() {
     button.disabled = true;
     button.textContent = "Repairing…";
     cancelButton.hidden = false;
-    setStatus("Repairing the Before mesh in this browser…");
+    setStatus("Repairing in this browser…");
     const started = performance.now();
     try {
         const copy = beforeSource.bytes.slice(0);
@@ -971,6 +1240,7 @@ async function runRepair() {
             outputName: result.outputName || "repaired.ply",
         };
         document.querySelector("#download-bar").hidden = false;
+        document.querySelector("#result-empty").hidden = true;
         prepareDownloadLinks();
         const reported = showReport(result.reportJson, "report.json", { elapsedMs });
         if (result.beforeNonManifold && loaded.before) {
@@ -983,13 +1253,14 @@ async function runRepair() {
         }
         if (result.mesh) {
             showMesh("after", result.mesh, repairDownload.outputName);
+            setCompareVisible(true);
             fit();
         }
         const ms = Math.round(elapsedMs);
         if (result.displayError) {
             setStatus(`Repaired in ${ms} ms, but the result could not be shown. ${result.displayError}`, true);
         } else if (reported) {
-            setStatus(`Repaired ${filename} in ${ms} ms. The PLY and the report stay in this browser.`);
+            setStatus(`Repaired ${filename} in ${ms} ms. Drag the slider to compare; downloads are in step 4.`);
         }
     } catch (error) {
         setStatus(error.message || "Repair failed.", true);

@@ -18,7 +18,7 @@ function assert(condition, message) {
     }
 }
 
-const { MAX_MESH_BYTES, MAX_PROBLEM_EDGE_SEGMENTS, parseMesh, boundaryEdges, problemEdges } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
+const { MAX_MESH_BYTES, MAX_PROBLEM_EDGE_SEGMENTS, parseMesh, boundaryEdges, problemEdges, diagnoseMesh } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
 assert(MAX_MESH_BYTES === 100 * 1024 * 1024, `MAX_MESH_BYTES is ${MAX_MESH_BYTES}`);
 
 const indexHtml = readFileSync(path.join(viewer, "index.html"), "utf-8");
@@ -31,10 +31,25 @@ assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self"
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
 assert(indexHtml.includes('id="fix-non-manifold"'), "index.html has no fix-non-manifold checkbox");
 assert(indexHtml.includes('id="weld-duplicates"'), "index.html has no weld-duplicates checkbox");
-assert(indexHtml.includes("Boundary / open"), "index.html legend has no boundary entry");
+assert(indexHtml.includes("Boundary"), "index.html legend has no boundary entry");
 assert(indexHtml.includes("Non-manifold"), "index.html legend has no non-manifold entry");
-assert(indexHtml.includes("swatch non-manifold"), "index.html legend has no pink swatch");
+assert(indexHtml.includes("legend-icon icon-boundary"), "index.html legend has no red boundary icon");
+assert(indexHtml.includes("legend-icon icon-non-manifold"), "index.html legend has no pink non-manifold icon");
+assert(indexHtml.includes("legend-icon icon-added"), "index.html legend has no amber added icon");
+assert(indexHtml.includes("verdict-badge"), "index.html has no verdict badge");
 assert(indexHtml.includes("Repair module loads on first Repair."), "index.html does not note lazy repair loading");
+// UX redesign pipeline: drop zone, four numbered steps, verdict,
+// collapsed advanced options, compare slider, big downloads, collapsed
+// download help. No flat toolbar of checkboxes.
+for (const marker of ['id="drop-zone"', "Drop an STL or PLY file here", 'id="load-demo"',
+        'id="verdict"', 'id="diagnosis-body"', 'id="compare-slider"',
+        "Advanced options", "Download not working?", 'class="download-big"',
+        'id="step-load"', 'id="step-diagnosis"', 'id="step-repair"', 'id="step-result"']) {
+    assert(indexHtml.includes(marker), `index.html missing redesign marker ${marker}`);
+}
+assert(!indexHtml.includes('class="toolbar"'), "index.html still has the flat checkbox toolbar");
+assert(indexHtml.indexOf('id="repair"') < indexHtml.indexOf("Advanced options"),
+    "Repair button is not before the collapsed advanced options");
 
 const mainJs = readFileSync(path.join(viewer, "js/main.js"), "utf-8");
 assert(mainJs.includes("parse-worker.js"), "main.js does not use the parse worker");
@@ -46,19 +61,36 @@ assert(mainJs.includes("fixNonManifold"), "main.js does not pass fixNonManifold"
 assert(mainJs.includes("weldDuplicates"), "main.js does not pass weldDuplicates");
 assert(!mainJs.includes("probeRepair"), "main.js still probes/loads repair on page load");
 assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty flag");
-assert(mainJs.includes("renderChecklist"), "main.js has no before/after checklist");
-assert(mainJs.includes("Closed shell:"), "main.js has no closed-shell status");
-assert(mainJs.includes("open intraoral scan"), "main.js closed-shell note missing");
+assert(mainJs.includes("renderChecklist"), "main.js has no before/after result cards");
+assert(mainJs.includes("open intraoral scan"), "main.js closed-shell tooltip missing");
+// Icon-first report: SVG icon cards, traffic-light verdict, tooltips
+// carry the explanation, no text checklist table, no emoji icons.
+for (const marker of ["ICON_PATHS", "checkCard", "verdictBadge", "beforeAfter",
+        "check-grid", "Repairable", "Partly repaired", "Duplicates exact",
+        "report-details"]) {
+    assert(mainJs.includes(marker), `main.js missing icon-report marker ${marker}`);
+}
+assert(!mainJs.includes('table.className = "checklist"'), "main.js still builds the text checklist table");
+assert(!mainJs.includes("Press Repair in step 3; the largest"), "main.js verdict is still a paragraph");
+assert(!/[\u{1F300}-\u{1FAFF}]/u.test(mainJs), "main.js uses emoji icons");
 assert(mainJs.includes("copyTextLayered"), "main.js has no layered copy fallback");
 assert(mainJs.includes("execCommand"), "main.js has no legacy copy fallback");
 assert(mainJs.includes("manual-copy"), "main.js has no manual-copy panel wiring");
 assert(mainJs.includes("openInNewTab"), "main.js has no open-in-new-tab download fallback");
 assert(mainJs.includes("afterMeshAsAsciiPly"), "main.js has no copy-PLY-as-text path");
+assert(mainJs.includes("renderDiagnosis"), "main.js has no step-2 diagnosis cards");
+assert(mainJs.includes("applyCompare"), "main.js has no before/after wipe slider");
+assert(mainJs.includes("clipPath"), "main.js compare does not clip the After pane");
+assert(mainJs.includes("clearResult"), "main.js does not clear stale results on new load");
 assert(indexHtml.includes('id="manual-copy-text"'), "index.html has no manual-copy textarea");
 assert(indexHtml.includes('id="copy-ply"'), "index.html has no copy-PLY button");
 assert(indexHtml.includes("blob:"), "CSP does not allow blob: for downloads");
 const stylesCss = readFileSync(path.join(viewer, "styles.css"), "utf-8");
 assert(stylesCss.includes("prefers-color-scheme: dark"), "styles.css does not follow system colour scheme");
+for (const marker of [".check-grid", ".check-card", ".verdict-badge", ".verdict-dot",
+        ".status-ok", ".status-warn", ".status-bad", ".before-after"]) {
+    assert(stylesCss.includes(marker), `styles.css missing icon-card style ${marker}`);
+}
 assert(!stylesCss.includes("#ff4d6d") && !stylesCss.includes("#ff4dff"), "styles.css still has glaring problem colours");
 const viewJs = readFileSync(path.join(viewer, "js/view.js"), "utf-8");
 assert(viewJs.includes("prefers-color-scheme: dark"), "view.js does not follow system colour scheme");
@@ -102,6 +134,16 @@ assert(mesh.indices.length / 3 === 57, `demo faces ${mesh.indices.length / 3}`);
 assert(mesh.boundaryCount === 29, `demo boundary edges ${mesh.boundaryCount}`);
 assert(mesh.nonManifoldCount === 0, `demo non-manifold edges ${mesh.nonManifoldCount}`);
 assert(mesh.formatLabel === "PLY ASCII", `demo format ${mesh.formatLabel}`);
+// Load-time diagnosis (step 2) matches the C++ checklist "before" side
+// of demo/report.json: 3 boundary loops, 1 component, no duplicates.
+assert(mesh.diagnosis, "parse worker returned no diagnosis");
+assert(mesh.diagnosis.boundaryLoops === 3, `demo boundary loops ${mesh.diagnosis.boundaryLoops}`);
+assert(mesh.diagnosis.boundaryEdges === 29, `demo diagnosis boundary edges ${mesh.diagnosis.boundaryEdges}`);
+assert(mesh.diagnosis.components === 1, `demo components ${mesh.diagnosis.components}`);
+assert(mesh.diagnosis.floatingFragments === 0, `demo floating ${mesh.diagnosis.floatingFragments}`);
+assert(mesh.diagnosis.duplicateVertices === 0, `demo duplicates ${mesh.diagnosis.duplicateVertices}`);
+assert(mesh.diagnosis.nonManifoldEdges === 0, `demo diagnosis non-manifold ${mesh.diagnosis.nonManifoldEdges}`);
+assert(mesh.diagnosis.closedShell === false, "demo closed shell");
 
 // Duplicate x/y/z vertex properties and trailing extra data are rejected
 // instead of silently overwriting / being ignored.
@@ -152,6 +194,28 @@ const sameDirection = problemEdges(
 );
 assert(sameDirection.nonManifoldCount === 1, `same-direction non-manifold ${sameDirection.nonManifoldCount}`);
 assert(sameDirection.boundaryCount === 4, `same-direction boundary ${sameDirection.boundaryCount}`);
+
+// diagnoseMesh on synthetic shapes: a closed tetrahedron is a closed
+// shell with no loops; two separate triangles are two components with
+// one floating fragment; a duplicated vertex position is counted.
+const tetra = diagnoseMesh(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]),
+    problemEdges(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+        new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3])),
+);
+assert(tetra.closedShell === true && tetra.boundaryLoops === 0 && tetra.components === 1,
+    `tetra diagnosis ${JSON.stringify(tetra)}`);
+const twoTris = diagnoseMesh(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 5, 0, 6, 5, 0, 5, 6, 0, 0, 0, 0]),
+    new Uint32Array([0, 1, 2, 3, 4, 5]),
+    null,
+);
+assert(twoTris.components === 2 && twoTris.floatingFragments === 1,
+    `two-triangle components ${JSON.stringify(twoTris)}`);
+assert(twoTris.boundaryLoops === 2, `two-triangle loops ${twoTris.boundaryLoops}`);
+assert(twoTris.duplicateVertices === 1 && twoTris.duplicateGroups === 1,
+    `duplicate diagnosis ${JSON.stringify(twoTris)}`);
 
 console.log("viewer smoke ok");
 console.log(`demo vertices=42 faces=57 boundary_edges=${mesh.boundaryCount} limit_bytes=${MAX_MESH_BYTES}`);

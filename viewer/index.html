@@ -32,94 +32,131 @@
 </head>
 <body>
   <header>
-    <div>
-      <h1>MeshReady viewer <span class="version">v0.1.0</span></h1>
-      <p class="privacy">Your mesh and report files are read locally in this browser and are not uploaded. Repair runs here too when the WebAssembly build is present.</p>
-      <p class="meta">MeshReady v0.1.0 · WebAssembly repair · three.js r187</p>
-    </div>
-    <div class="actions">
-      <button id="load-demo" type="button">Load demo</button>
-      <button id="fit" type="button">Fit to view</button>
-      <button id="focus-holes" type="button">Focus holes</button>
-    </div>
+    <h1>MeshReady viewer <span class="version">v0.1.0</span></h1>
+    <p class="privacy">Health check for intraoral scans before CAD. Files are read and repaired locally in this browser; nothing is uploaded.</p>
   </header>
-  <div class="toolbar">
-    <label title="Draw triangle edges"><input id="wireframe" type="checkbox"> Wireframe</label>
-    <label title="One normal per face"><input id="flat" type="checkbox"> Flat shading</label>
-    <label title="Problem edges: red boundary/open edges are used by exactly one triangle; pink non-manifold edges are shared by three or more triangles (or two in the same direction). Drawn segments are capped at 200,000 per kind; counts in the report stay exact."><input id="boundary" type="checkbox" checked> Problem edges</label>
-    <span class="legend" title="Edges used by exactly one triangle"><span class="swatch boundary"></span> Boundary / open</span>
-    <span class="legend" title="Edges shared by three or more triangles, or two triangles in the same direction"><span class="swatch non-manifold"></span> Non-manifold</span>
-    <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> <span class="swatch added"></span> Added faces</label>
-    <span id="added-hint" class="hint"></span>
-    <span class="toolbar-gap"></span>
-    <label title="Merge duplicate points (vertices within 0.0001 units) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
-      <input id="weld-duplicates" type="checkbox"> Weld duplicate points
-    </label>
-    <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
-      <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
-    </label>
-    <label title="Split non-manifold edges (edges shared by more than two faces) before hole filling, by duplicating vertices. Faces are kept; only vertices are split.">
-      <input id="fix-non-manifold" type="checkbox"> Fix non-manifold
-    </label>
-    <label title="Fill boundary loops of at most this many edges on the Before mesh. 128 covers the small holes of a typical intraoral scan. A larger value is slower when a long loop is filled.">
-      Max hole edges
-      <input id="max-edges" type="number" min="0" step="1" value="128" inputmode="numeric">
-    </label>
-    <button id="repair" type="button">Repair</button>
-    <button id="cancel-repair" type="button" hidden>Cancel repair</button>
-  </div>
-  <p class="meta">Mouse: drag to rotate · right-drag to pan · wheel zooms to the cursor · double-click a point to focus it. Before and After cameras stay linked.</p>
-  <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
-  <p id="status" role="status"></p>
-  <main>
-    <section class="pane" id="before-pane">
-      <div class="pane-bar">
-        <h2>Before</h2>
-        <label class="file">Choose mesh
+
+  <!-- Step 1: one obvious place to put a file. -->
+  <section class="step" id="step-load">
+    <h2><span class="step-number">1</span> Load a mesh</h2>
+    <div class="drop-zone" id="drop-zone">
+      <p class="drop-title">Drop an STL or PLY file here</p>
+      <p class="drop-sub">Diagnosis runs automatically. The largest true boundary of an open scan is kept, never filled.</p>
+      <div class="drop-actions">
+        <label class="file primary">Choose mesh
           <input id="before-file" type="file" accept=".stl,.ply,.STL,.PLY">
         </label>
+        <button id="load-demo" type="button">Try the demo</button>
       </div>
-      <p class="meta" id="before-meta">Drop an STL or PLY file here.</p>
-      <canvas id="before-canvas" aria-label="Before mesh"></canvas>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+
+  <main>
+    <!-- Stage: Before and After share one canvas area; after repair a
+         slider wipes between them. Cameras stay linked. -->
+    <section class="stage" id="stage">
+      <div class="pane" id="before-pane">
+        <canvas id="before-canvas" aria-label="Before mesh"></canvas>
+        <span class="pane-tag" id="before-tag">Before</span>
+      </div>
+      <div class="pane pane-after" id="after-pane" hidden>
+        <canvas id="after-canvas" aria-label="After mesh"></canvas>
+        <span class="pane-tag pane-tag-after" id="after-tag">After</span>
+      </div>
+      <div class="stage-legend" aria-label="Problem edge legend">
+        <span class="legend" title="Boundary / open edges: used by exactly one triangle"><svg class="legend-icon icon-boundary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M3 18L9 6l5 8 7-9"/></svg> Boundary</span>
+        <span class="legend" title="Non-manifold edges: shared by three or more triangles, or two in the same direction"><svg class="legend-icon icon-non-manifold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 12V3M12 12l8 7M12 12l-8 7"/></svg> Non-manifold</span>
+        <span class="legend" title="Faces added by hole filling"><svg class="legend-icon icon-added" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 4l9 16H3z"/></svg> Added</span>
+      </div>
+      <div class="stage-tools">
+        <button id="fit" type="button" title="Frame the whole mesh">Fit</button>
+        <button id="focus-holes" type="button" title="Zoom to the boundary edges">Focus holes</button>
+      </div>
+      <p class="stage-hint">Drag to rotate · wheel to zoom · double-click a point to focus it</p>
+      <div class="compare" id="compare" hidden>
+        <span>Before</span>
+        <input id="compare-slider" type="range" min="0" max="100" value="50"
+               aria-label="Compare before and after">
+        <span>After</span>
+      </div>
     </section>
-    <section class="pane" id="after-pane">
-      <div class="pane-bar">
-        <h2>After</h2>
-        <label class="file">Choose mesh
-          <input id="after-file" type="file" accept=".stl,.ply,.STL,.PLY">
-        </label>
-      </div>
-      <p class="meta" id="after-meta">Drop the repaired STL or PLY file here.</p>
-      <canvas id="after-canvas" aria-label="After mesh"></canvas>
-    </section>
-    <aside class="report" id="report-pane">
-      <div class="pane-bar">
-        <h2>Report</h2>
-        <label class="file">Choose JSON
-          <input id="report-file" type="file" accept=".json,application/json">
-        </label>
-      </div>
-      <div class="download-bar" id="download-bar" hidden>
-        <a id="download-ply" href="#" download>Download repaired PLY</a>
-        <a id="download-report" href="#" download="report.json">Download report.json</a>
-        <div class="download-row">
-          <button id="open-ply" type="button">Open PLY in new tab</button>
-          <button id="open-report" type="button">Open report in new tab</button>
+
+    <aside class="rail">
+      <!-- Step 2: traffic-light verdict badge + icon cards, minimal text. -->
+      <section class="step" id="step-diagnosis">
+        <h2><span class="step-number">2</span> Diagnosis</h2>
+        <p class="verdict" id="verdict"><span class="verdict-badge verdict-info" title="Load a mesh and the diagnosis appears here."><span class="verdict-dot" aria-hidden="true"></span>No mesh</span></p>
+        <div id="diagnosis-body"></div>
+        <p class="meta" id="before-meta"></p>
+      </section>
+
+      <!-- Step 3: one big button, dental-safe defaults. -->
+      <section class="step" id="step-repair">
+        <h2><span class="step-number">3</span> Repair</h2>
+        <button id="repair" class="repair-button" type="button" disabled>Repair</button>
+        <button id="cancel-repair" type="button" hidden>Cancel repair</button>
+        <p class="meta">Safe defaults: fill small holes (up to 128 edges), keep the largest true boundary open.</p>
+        <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
+        <details class="advanced">
+          <summary>Advanced options</summary>
+          <label title="Merge duplicate points (vertices within 0.0001 units) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
+            <input id="weld-duplicates" type="checkbox"> Weld duplicate points
+          </label>
+          <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
+            <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
+          </label>
+          <label title="Split non-manifold edges (edges shared by more than two faces) before hole filling, by duplicating vertices. Faces are kept; only vertices are split.">
+            <input id="fix-non-manifold" type="checkbox"> Fix non-manifold
+          </label>
+          <label title="Fill boundary loops of at most this many edges. 128 covers the small holes of a typical intraoral scan. A larger value is slower when a long loop is filled.">
+            Max hole edges
+            <input id="max-edges" type="number" min="0" step="1" value="128" inputmode="numeric">
+          </label>
+          <div class="advanced-group">Display</div>
+          <label title="Draw triangle edges"><input id="wireframe" type="checkbox"> Wireframe</label>
+          <label title="One normal per face"><input id="flat" type="checkbox"> Flat shading</label>
+          <label title="Problem edges: boundary/open edges are used by exactly one triangle; non-manifold edges are shared by three or more triangles (or two in the same direction). Drawn segments are capped at 200,000 per kind; counts stay exact."><input id="boundary" type="checkbox" checked> Problem edges</label>
+          <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> Highlight added faces</label>
+          <span id="added-hint" class="hint"></span>
+          <div class="advanced-group">Compare manually</div>
+          <label class="file">Load an “after” mesh
+            <input id="after-file" type="file" accept=".stl,.ply,.STL,.PLY">
+          </label>
+          <label class="file">Load a report.json
+            <input id="report-file" type="file" accept=".json,application/json">
+          </label>
+        </details>
+      </section>
+
+      <!-- Step 4: result icon cards (before -> after), two big downloads. -->
+      <section class="step" id="step-result">
+        <h2><span class="step-number">4</span> Result</h2>
+        <p class="meta" id="result-empty" title="Repair a mesh and the before/after cards and downloads appear here.">—</p>
+        <p class="meta" id="after-meta"></p>
+        <div class="download-bar" id="download-bar" hidden>
+          <a id="download-ply" class="download-big" href="#" download>Download repaired PLY</a>
+          <a id="download-report" class="download-big" href="#" download="report.json">Download report.json</a>
+          <details class="advanced" id="download-help">
+            <summary>Download not working?</summary>
+            <p class="meta" id="download-hint">If a download does nothing, this page is inside an embedded frame that blocks downloads: right-click the link and choose “Save link as…”, try “Open in new tab” and save from there, or copy the text instead. Opening this viewer directly (not embedded) also fixes it.</p>
+            <div class="download-row">
+              <button id="open-ply" type="button">Open PLY in new tab</button>
+              <button id="open-report" type="button">Open report in new tab</button>
+            </div>
+            <div class="download-row">
+              <button id="copy-report" type="button">Copy report</button>
+              <button id="copy-ply" type="button">Copy PLY as text</button>
+            </div>
+            <div class="manual-copy" id="manual-copy" hidden>
+              <p class="meta" id="manual-copy-note">Copy was blocked by the frame. The text below is selected: press Ctrl+C (or Cmd+C on Mac) to copy it manually.</p>
+              <textarea id="manual-copy-text" readonly spellcheck="false" aria-label="Text to copy manually"></textarea>
+              <button id="manual-copy-select" type="button">Select all text</button>
+            </div>
+          </details>
         </div>
-        <div class="download-row">
-          <button id="copy-report" type="button">Copy report</button>
-          <button id="copy-ply" type="button">Copy PLY as text</button>
-        </div>
-        <p class="meta" id="download-hint">If a download does nothing, this page is inside an embedded frame that blocks downloads: right-click the link and choose “Save link as…”, try “Open in new tab” and save from there, or copy the text instead. Opening this viewer directly (not embedded) also fixes it.</p>
-        <div class="manual-copy" id="manual-copy" hidden>
-          <p class="meta" id="manual-copy-note">Copy was blocked by the frame. The text below is selected: press Ctrl+C (or Cmd+C on Mac) to copy it manually.</p>
-          <textarea id="manual-copy-text" readonly spellcheck="false" aria-label="Text to copy manually"></textarea>
-          <button id="manual-copy-select" type="button">Select all text</button>
-        </div>
-      </div>
-      <div id="report-body">
-        <p class="meta">Optional. Drop the JSON file from meshready --report.</p>
-      </div>
+        <div id="report-body"></div>
+      </section>
     </aside>
   </main>
   <script>
