@@ -42,12 +42,22 @@ The program is O(n^3) in the number of boundary edges, and it refuses loops long
 
 If that search does not produce n - 2 triangles, the hole is filled with a fan from the first polygon vertex. The fan applies the same checks as the dynamic program: a fan triangle with no area, or whose normal faces the opposite side of the polygon, is rejected, and if the fan cannot produce n - 2 usable triangles the loop is skipped as `cannot triangulate boundary` instead of writing a zero-area face. New faces are inserted into the half-edge mesh so each former boundary edge becomes a manifold pair. A hole that cannot be inserted is left unchanged and reported as described above.
 
+## Rim spikes
+
+Scanner noise often leaves a dangling sliver triangle on a hole rim: one corner is a rim vertex with no other face, and the triangle hangs off the surface by its opposite edge, usually folded back over it. A patch built against such a sliver either reuses the sliver's base edge (and cannot be inserted, so the whole hole was skipped as `could not insert patch`) or folds along it.
+
+When the mesh has two or more boundary loops, the pass first removes these slivers from the rims of loops it is going to fill: loops that are not the largest, have more than three edges, fit `max_boundary_edges` and touch no non-manifold edge or vertex. Each removal shortens its loop by one edge. Chained slivers are removed in up to three rounds; the tip vertices they leave unused are dropped, and other unused vertices are kept. The count is reported as `rim_spike_faces_removed`. The largest loop, a lone loop and a three-edge loop are never touched, so an open surface's outer boundary and an isolated triangle keep their faces.
+
+As a second guard, with two or more loops a patch triangle may not use an edge the mesh already has as a diagonal, since `add_triangle()` would reject it.
+
+Removing a full ring of faces around every hole was tried as an alternative and made results worse on a real intraoral scan: holes grew past the threshold, neighboring holes merged, a small island was cut off, and new non-manifold vertices caused more holes to be skipped.
+
 ## Not in this pass
 
 Liepa 2003 also splits the new triangles until their edges are comparable to the surrounding mesh, then fairs only the new interior vertices. Those steps are not implemented. No interior vertex is added, and no existing vertex is moved. `vertices_added` stays 0.
 
 ## Repeated runs
 
-A second call adds nothing when the mesh is already closed, or when every remaining loop is longer than the threshold. That is the intended use: set `max_boundary_edges` below the outer boundary (32 is a starting point for small holes).
+A second call adds nothing when the mesh is already closed, or when every remaining loop is longer than the threshold. That is the intended use: set `max_boundary_edges` below the outer boundary (128 is a starting point for the small holes of an intraoral scan).
 
 If every loop is within the threshold and more than one loop exists, the first call keeps the largest. A later call then sees a single in-threshold loop and fills it. The threshold, not a second pass, is what keeps an open surface open.

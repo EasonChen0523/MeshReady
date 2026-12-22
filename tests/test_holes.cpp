@@ -666,6 +666,98 @@ void test_large_boundary_loop_fills() {
 
 }  // namespace
 
+// A 2x2-cell hole whose bottom rim carries a dangling sliver triangle folded
+// back over the surface, as scanner noise leaves at hole rims. The tip has no
+// other face. Before the fix the dynamic program picked the back side of the
+// sliver as an ear, add_triangle() rejected it, and the hole was reported as
+// "could not insert patch".
+TriangleSoup make_grid_hole_with_spike(int* tip_out) {
+    TriangleSoup soup = make_grid(6, 6, {{2, 2, 2}, {3, 2, 2}, {2, 3, 2}, {3, 3, 2}});
+    const auto index_of = [](int i, int j) { return j * 7 + i; };
+    const int tip = static_cast<int>(soup.vertices.size());
+    soup.vertices.push_back(Vec3{2.5, 1.6, 0.3});
+    // The grid face below uses (3,2)->(2,2), so the sliver runs (2,2)->(3,2).
+    soup.faces.push_back({index_of(2, 2), index_of(3, 2), tip});
+    if (tip_out != nullptr) {
+        *tip_out = tip;
+    }
+    return soup;
+}
+
+void test_hole_with_rim_spike_fills() {
+    const TriangleSoup soup = make_grid_hole_with_spike(nullptr);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {9, 24});
+    const int vertices_before = mesh.vertex_count();
+    const int faces_before = mesh.face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.rim_spike_faces_removed, 1);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 6);
+    EXPECT(reason_is(report, 24, "largest boundary preserved"));
+    expect_loops(mesh, {24});
+    // The spike face and its tip are gone; the grid's centre vertex, unused
+    // before the repair, is kept.
+    EXPECT_EQ(mesh.vertex_count(), vertices_before - 1);
+    EXPECT_EQ(mesh.face_count(), faces_before - 1 + 6);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+    const TriangleSoup after = mesh.to_soup();
+    expect_consistent_orientation(after);
+    for (std::size_t face = after.faces.size() - 6; face < after.faces.size(); ++face) {
+        EXPECT(face_normal(after, face).z > 0.5);
+    }
+    expect_idempotent(mesh, 32);
+}
+
+// The spike is left alone when its hole is not going to be filled, and on
+// the largest boundary.
+void test_rim_spike_kept_outside_filled_holes() {
+    HalfedgeMesh small_limit = HalfedgeMesh::from_soup(make_grid_hole_with_spike(nullptr), false);
+    const RepairReport skipped = meshready::fill_small_holes(small_limit, 8);
+    EXPECT_EQ(skipped.rim_spike_faces_removed, 0);
+    EXPECT_EQ(skipped.holes_filled, 0);
+    EXPECT(reason_is(skipped, 9, "exceeds max_boundary_edges"));
+
+    // Spike on the outer boundary of a grid with one small hole.
+    TriangleSoup outer = make_grid(4, 4, {{2, 2, 0}});
+    const int tip = static_cast<int>(outer.vertices.size());
+    outer.vertices.push_back(Vec3{1.5, -0.4, 0.3});
+    // Bottom edge face of cell (1,0) uses (1,0)->(2,0); the sliver reverses it.
+    outer.faces.push_back({2, 1, tip});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(outer, false);
+    const int faces_before = mesh.face_count();
+    const RepairReport report = meshready::fill_small_holes(mesh, 8);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(mesh.face_count(), faces_before + 1);
+}
+
+// A chain of four slivers fanned around one rim vertex: spike removal takes
+// three rounds and leaves the first sliver, so the patch must also refuse to
+// reuse the sliver's base edge as a diagonal.
+void test_hole_with_long_spike_chain_fills() {
+    TriangleSoup soup = make_grid_hole_with_spike(nullptr);
+    const int a = 2 * 7 + 2;
+    int previous = static_cast<int>(soup.vertices.size()) - 1;
+    const Vec3 tips[3] = {{2.3, 1.5, 0.5}, {2.1, 1.5, 0.6}, {1.9, 1.6, 0.7}};
+    for (const Vec3& position : tips) {
+        const int tip = static_cast<int>(soup.vertices.size());
+        soup.vertices.push_back(position);
+        soup.faces.push_back({a, previous, tip});
+        previous = tip;
+    }
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {12, 24});
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.rim_spike_faces_removed, 3);
+    EXPECT_EQ(report.holes_filled, 1);
+    expect_loops(mesh, {24});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.component_count(), 1);
+    expect_consistent_orientation(mesh.to_soup());
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -683,6 +775,9 @@ int main() {
     test_report_json();
     test_report_json_with_removal();
     test_large_boundary_loop_fills();
+    test_hole_with_rim_spike_fills();
+    test_rim_spike_kept_outside_filled_holes();
+    test_hole_with_long_spike_chain_fills();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;
