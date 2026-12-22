@@ -374,3 +374,332 @@ table.checklist td.status { font-family: inherit; }
 }
 .download-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .download-row > * { flex: 1 1 auto; }
+
+/* ---- UX redesign prototype: one pipeline, four steps ----
+   Step 1 load (big drop zone) -> step 2 diagnosis verdict -> step 3 one
+   Repair button (advanced options collapsed) -> step 4 result with a
+   before/after wipe slider on the stage and two big downloads. */
+header {
+    align-items: baseline;
+    padding: 12px 20px 8px;
+}
+header .privacy { display: inline; margin-left: 14px; }
+
+.step { padding: 12px 16px; }
+.step h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 16px;
+}
+.step-number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--panel);
+    font-size: 14px;
+    font-weight: 700;
+    flex: none;
+}
+
+#step-load { padding-bottom: 4px; }
+.drop-zone {
+    border: 2px dashed var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    padding: 26px 20px;
+    text-align: center;
+}
+.drop-zone.drag, .stage.drag {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+.drop-title { margin: 0 0 4px; font-size: 20px; font-weight: 650; }
+.drop-sub { margin: 0 auto 14px; max-width: 560px; color: var(--muted); font-size: 14.5px; }
+.drop-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.file.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--panel);
+    font-weight: 650;
+    padding: 11px 20px;
+}
+/* Once a mesh is loaded the drop zone shrinks to a reload strip so the
+   stage and the steps get the screen. */
+body.loaded .drop-zone { padding: 10px 16px; }
+body.loaded .drop-title { display: inline; font-size: 15px; margin-right: 10px; }
+body.loaded .drop-sub { display: none; }
+body.loaded .drop-actions { display: inline-flex; vertical-align: middle; }
+
+#status { padding: 6px 4px 0; }
+
+main {
+    grid-template-columns: minmax(0, 1fr) 380px;
+    min-height: 0;
+}
+.stage {
+    position: relative;
+    min-height: 420px;
+    background: var(--viewport);
+    border-right: 1px solid var(--line);
+    overflow: hidden;
+}
+.stage .pane {
+    position: absolute;
+    inset: 0;
+    border-right: 0;
+    background: transparent;
+}
+.stage .pane[hidden] { display: none; }
+.stage canvas { height: 100%; min-height: 0; }
+.pane-tag {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 650;
+    pointer-events: none;
+}
+.pane-tag-after { left: auto; right: 12px; }
+.stage-legend {
+    position: absolute;
+    left: 12px;
+    bottom: 44px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 13px;
+    pointer-events: none;
+}
+.stage-tools {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    display: flex;
+    gap: 8px;
+}
+.stage-tools button { padding: 6px 12px; font-size: 13.5px; background: var(--panel); }
+/* After pane tools/tag would collide with the wipe; keep tools above. */
+.stage .pane-after { z-index: 1; }
+.stage-tools, .stage-legend, .compare, .stage-hint { z-index: 2; }
+.stage-hint {
+    position: absolute;
+    right: 12px;
+    bottom: 44px;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 12.5px;
+    pointer-events: none;
+}
+.compare {
+    position: absolute;
+    left: 50%;
+    bottom: 10px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    font-size: 13.5px;
+    color: var(--muted);
+}
+.compare[hidden] { display: none; }
+.compare input[type="range"] { width: min(320px, 44vw); accent-color: var(--accent); }
+
+.rail {
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--panel);
+}
+.rail .step { border-bottom: 1px solid var(--line); }
+.verdict { margin: 0 0 8px; font-size: 16px; line-height: 1.6; }
+.verdict strong { font-weight: 700; }
+#diagnosis-body dl, #report-body dl { padding: 0; }
+#before-meta, #after-meta { padding: 8px 0 0; overflow-wrap: anywhere; }
+#result-empty { padding: 0; }
+
+.repair-button {
+    width: 100%;
+    padding: 14px 20px;
+    border-radius: 10px;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--panel);
+    font-size: 18px;
+    font-weight: 700;
+}
+.repair-button:disabled { opacity: 0.5; cursor: not-allowed; }
+#cancel-repair { width: 100%; margin-top: 8px; }
+#step-repair .meta { padding: 8px 0 0; }
+#repair-note { padding: 4px 0 0; }
+
+details.advanced { margin-top: 10px; }
+details.advanced summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 14.5px;
+    padding: 6px 0;
+}
+details.advanced label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 0;
+    font-size: 15px;
+    cursor: pointer;
+}
+details.advanced .file { justify-content: center; margin: 6px 0; }
+.advanced-group {
+    margin: 12px 0 2px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+details.advanced .hint { display: block; color: var(--muted); font-size: 13.5px; }
+
+.download-bar { padding: 10px 0 0; }
+.download-bar a.download-big {
+    padding: 14px 16px;
+    border-radius: 10px;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--panel);
+    font-size: 16.5px;
+    font-weight: 700;
+}
+#download-help .meta { padding: 6px 0; }
+.checklist-wrap { padding: 10px 0 4px; }
+
+@media (max-width: 980px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(380px, 52vh) auto; }
+    .stage { border-right: 0; border-bottom: 1px solid var(--line); }
+    .rail { overflow-y: visible; }
+    header .privacy { display: block; margin-left: 0; }
+    .stage-hint { display: none; }
+}
+
+/* ---- Icon-first diagnosis / result cards ----
+   Verdict = traffic-light badge, each check = icon + big number +
+   short label. Status colour: green ok, amber warn, red problem,
+   neutral info. Explanation lives in title tooltips. */
+.verdict { margin: 0 0 10px; }
+.verdict-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 16px 7px 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line);
+    background: var(--panel-2);
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+.verdict-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex: none;
+}
+.verdict-ok { border-color: var(--pass); color: var(--pass); }
+.verdict-ok .verdict-dot { background: var(--pass); }
+.verdict-warn { border-color: var(--warn); color: var(--warn); }
+.verdict-warn .verdict-dot { background: var(--warn); }
+.verdict-bad { border-color: var(--error); color: var(--error); }
+.verdict-bad .verdict-dot { background: var(--error); }
+.verdict-info { color: var(--muted); }
+
+.check-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+.check-card {
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--muted);
+    border-radius: 10px;
+    background: var(--panel-2);
+    padding: 9px 12px 7px;
+    min-width: 0;
+}
+.check-wide { grid-column: 1 / -1; }
+.check-card.status-ok { border-left-color: var(--pass); }
+.check-card.status-warn { border-left-color: var(--warn); }
+.check-card.status-bad { border-left-color: var(--error); }
+.check-card.status-info { border-left-color: var(--line); }
+.check-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--muted);
+}
+.check-icon { display: inline-flex; flex: none; color: var(--muted); }
+.check-icon svg { width: 21px; height: 21px; display: block; }
+.status-ok .check-icon { color: var(--pass); }
+.status-warn .check-icon { color: var(--warn); }
+.status-bad .check-icon { color: var(--error); }
+/* Canvas-colour icons win over status colour so cards match the model. */
+.check-icon.icon-boundary, .legend-icon.icon-boundary { color: var(--boundary); }
+.check-icon.icon-non-manifold, .legend-icon.icon-non-manifold { color: var(--non-manifold); }
+.legend-icon.icon-added { color: var(--added); }
+.legend-icon { width: 19px; height: 19px; flex: none; }
+.check-label {
+    font-size: 12.5px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.check-value {
+    font-size: 29px;
+    font-weight: 700;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.status-bad .check-value { color: var(--error); }
+.before-after {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+.ba-before { color: var(--muted); font-size: 21px; font-weight: 600; }
+.ba-arrow { color: var(--muted); }
+.ba-arrow svg { width: 19px; height: 19px; }
+.ba-after { font-size: 29px; }
+.report-details { margin-top: 4px; }
+.report-details dl { padding: 0; }
+
+@media (max-width: 420px) {
+    .check-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
+    .check-value, .ba-after { font-size: 24px; }
+    .ba-before { font-size: 18px; }
+}

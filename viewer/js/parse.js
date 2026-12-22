@@ -836,3 +836,145 @@ export function boundaryEdges(positions, indices) {
     const problem = problemEdges(positions, indices);
     return { positions: problem.boundary, count: problem.boundaryCount };
 }
+
+// Load-time diagnosis for the step-2 verdict, computed in the parse worker
+// so the user sees counts immediately after loading, before any repair.
+// This is a display-side summary only: the authoritative numbers still
+// come from the C++ report after Repair (checklist before/after), which
+// also covers near-duplicate points within an epsilon. Here duplicate
+// points are exact-position duplicates only, matching what a PLY seam or
+// an unwelded scan shows; STL input is already exact-welded by the parser,
+// so it normally reports zero.
+//
+// boundaryLoops counts connected components of the boundary-edge graph.
+// For a clean open surface each component is one loop; at a pinched vertex
+// two loops can share a vertex and count as one component, so this is a
+// lower bound there. components counts face-connected components (faces
+// sharing a vertex), so floating fragments show up as components - 1.
+export function diagnoseMesh(positions, indices, problem) {
+    const vertexCount = positions.length / 3;
+    const faceCount = indices.length / 3;
+
+    // Exact duplicate vertices: group by exact position. Float32 values
+    // stringify losslessly enough for grouping (same bits, same string;
+    // -0 and +0 both stringify as "0", matching the CLI weld key).
+    const positionCounts = new Map();
+    for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        const key = `${positions[vertex * 3]},${positions[vertex * 3 + 1]},${positions[vertex * 3 + 2]}`;
+        positionCounts.set(key, (positionCounts.get(key) || 0) + 1);
+    }
+    let duplicateGroups = 0;
+    let duplicateVertices = 0;
+    for (const count of positionCounts.values()) {
+        if (count > 1) {
+            duplicateGroups += 1;
+            duplicateVertices += count - 1;
+        }
+    }
+
+    // Face-connected components via union-find over shared vertices.
+    const parent = new Int32Array(faceCount);
+    for (let face = 0; face < faceCount; face += 1) {
+        parent[face] = face;
+    }
+    const find = (face) => {
+        let root = face;
+        while (parent[root] !== root) {
+            root = parent[root];
+        }
+        while (parent[face] !== root) {
+            const next = parent[face];
+            parent[face] = root;
+            face = next;
+        }
+        return root;
+    };
+    const firstFaceAtVertex = new Int32Array(vertexCount).fill(-1);
+    for (let face = 0; face < faceCount; face += 1) {
+        for (let corner = 0; corner < 3; corner += 1) {
+            const vertex = indices[face * 3 + corner];
+            if (vertex < 0 || vertex >= vertexCount) {
+                continue;
+            }
+            if (firstFaceAtVertex[vertex] < 0) {
+                firstFaceAtVertex[vertex] = face;
+            } else {
+                const a = find(face);
+                const b = find(firstFaceAtVertex[vertex]);
+                if (a !== b) {
+                    parent[a] = b;
+                }
+            }
+        }
+    }
+    let components = 0;
+    for (let face = 0; face < faceCount; face += 1) {
+        if (find(face) === face) {
+            components += 1;
+        }
+    }
+
+    // Boundary loops: connected components of the boundary-edge graph.
+    // Boundary segments are endpoint coordinates, not indices, so rebuild
+    // the graph from vertex indices of edges used by exactly one face.
+    const edgeUse = new Map();
+    const touch = (i, j) => {
+        if (i === j) {
+            return;
+        }
+        const low = i < j ? i : j;
+        const high = i < j ? j : i;
+        const key = low * vertexCount + high;
+        edgeUse.set(key, (edgeUse.get(key) || 0) + 1);
+    };
+    for (let index = 0; index < indices.length; index += 3) {
+        touch(indices[index], indices[index + 1]);
+        touch(indices[index + 1], indices[index + 2]);
+        touch(indices[index + 2], indices[index]);
+    }
+    const boundaryNeighbours = new Map();
+    for (const [key, count] of edgeUse) {
+        if (count !== 1) {
+            continue;
+        }
+        const low = Math.floor(key / vertexCount);
+        const high = key % vertexCount;
+        if (!boundaryNeighbours.has(low)) boundaryNeighbours.set(low, []);
+        if (!boundaryNeighbours.has(high)) boundaryNeighbours.set(high, []);
+        boundaryNeighbours.get(low).push(high);
+        boundaryNeighbours.get(high).push(low);
+    }
+    let boundaryLoops = 0;
+    const seen = new Set();
+    for (const start of boundaryNeighbours.keys()) {
+        if (seen.has(start)) {
+            continue;
+        }
+        boundaryLoops += 1;
+        const stack = [start];
+        seen.add(start);
+        while (stack.length > 0) {
+            const vertex = stack.pop();
+            for (const next of boundaryNeighbours.get(vertex) || []) {
+                if (!seen.has(next)) {
+                    seen.add(next);
+                    stack.push(next);
+                }
+            }
+        }
+    }
+
+    return {
+        vertices: vertexCount,
+        faces: faceCount,
+        boundaryLoops,
+        boundaryEdges: problem ? problem.boundaryCount : 0,
+        nonManifoldEdges: problem ? problem.nonManifoldCount : 0,
+        components,
+        floatingFragments: Math.max(components - 1, 0),
+        duplicateGroups,
+        duplicateVertices,
+        closedShell: faceCount > 0 && boundaryLoops === 0 &&
+            (!problem || problem.nonManifoldCount === 0),
+    };
+}

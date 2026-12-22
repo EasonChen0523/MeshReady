@@ -2,7 +2,7 @@
 // reads back PLY bytes, the JSON report, and arrays the viewer can draw.
 // Nothing in this worker is uploaded.
 
-import { MAX_MESH_BYTES, parseMesh, problemEdges } from "./parse.js";
+import { diagnoseMesh, MAX_MESH_BYTES, parseMesh, problemEdges } from "./parse.js";
 
 let modulePromise = null;
 let chain = Promise.resolve();
@@ -114,6 +114,7 @@ async function handle(message) {
                     ? result.nonManifoldEdgeCount : problem.nonManifoldCount,
                 nonManifoldTruncated: Boolean(result.nonManifoldSegmentsTruncated),
                 formatLabel: parsed.formatLabel,
+                diagnosis: diagnoseMesh(parsed.positions, parsed.indices, problem),
             };
         } catch (error) {
             displayError = error.message || "Could not display the repaired mesh.";
