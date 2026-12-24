@@ -23,7 +23,7 @@
       "non_manifold_edges": 0,
       "closed_shell": false,
       "duplicate_points": {
-        "epsilon": 0.0001,
+        "epsilon": 1e-04,
         "exact_duplicate_groups": 0,
         "exact_duplicate_vertices": 0,
         "near_duplicate_groups": 0,
@@ -40,7 +40,7 @@
       "non_manifold_edges": 0,
       "closed_shell": false,
       "duplicate_points": {
-        "epsilon": 0.0001,
+        "epsilon": 1e-04,
         "exact_duplicate_groups": 0,
         "exact_duplicate_vertices": 0,
         "near_duplicate_groups": 0,
@@ -50,11 +50,13 @@
   },
   "diagnosis": {
     "duplicate_points": {
-      "epsilon": 0.0001,
+      "epsilon": 1e-04,
       "exact_duplicate_groups": 0,
       "exact_duplicate_vertices": 0,
       "near_duplicate_groups": 0,
-      "near_duplicate_vertices": 0
+      "near_duplicate_vertices": 0,
+      "median_edge_length": 1.118033988749895,
+      "epsilon_check": "ok"
     }
   },
   "repairs": {
@@ -67,12 +69,11 @@
       "holes_skipped": 1,
       "faces_added": 3,
       "vertices_added": 0,
+      "rim_spike_faces_removed": 0,
+      "outer_boundaries_kept": 1,
       "largest_boundary_preserved": true,
       "skipped": [
-        {
-          "edge_count": 22,
-          "reason": "largest boundary preserved"
-        }
+        {"edge_count": 22, "reason": "boundary is the outer boundary of an open surface"}
       ]
     },
     "remove_small_components": "off",
