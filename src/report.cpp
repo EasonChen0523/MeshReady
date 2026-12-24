@@ -191,7 +191,12 @@ std::string stats_report_json(const StatsReport& report) {
         const RepairReport& fixed = report.fix_non_manifold;
         out << "    \"fix_non_manifold\": {\n";
         out << "      \"status\": \"applied\",\n";
-        out << "      \"non_manifold_edges_fixed\": " << fixed.non_manifold_edges_fixed << "\n";
+        out << "      \"non_manifold_edges_fixed\": " << fixed.non_manifold_edges_fixed;
+        if (report.non_manifold_edges_on_reload >= 0) {
+            out << ",\n      \"non_manifold_edges_on_reload\": "
+                << report.non_manifold_edges_on_reload;
+        }
+        out << "\n";
         out << "    }\n";
     }
     out << "  }\n";

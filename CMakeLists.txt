@@ -202,6 +202,20 @@ meshready_cli_test(cli_fix_non_manifold_fan
        --report ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed_report.json
   LINES "non_manifold_edges: 0" "faces: 3")
 
+add_test(
+  NAME workflow_actions_pinned
+  COMMAND ${CMAKE_COMMAND}
+          -DROOT=${CMAKE_SOURCE_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/workflow_actions_pinned.cmake)
+
+add_test(
+  NAME cli_fix_non_manifold_reload
+  COMMAND ${CMAKE_COMMAND}
+          -DPROG=$<TARGET_FILE:meshready>
+          -DDATA=${CMAKE_SOURCE_DIR}/data/synthetic
+          -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/fix_non_manifold_reload.cmake)
+
 meshready_cli_test(cli_fix_non_manifold_tetrahedron
   ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
        -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fixed.stl

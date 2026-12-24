@@ -49,7 +49,7 @@ cd build && ctest --output-on-failure
 
 Warnings are errors (`-Wall -Wextra -Werror` on GCC and Clang, `/W4 /WX` on MSVC).
 
-CI (`.github/workflows/build.yml`) builds and tests in Release, runs the same test suite under AddressSanitizer and UndefinedBehaviorSanitizer, and builds the WebAssembly module and runs its smoke test. GitHub Actions are pinned by commit SHA. A libFuzzer target for the STL/PLY parsers is available behind `-DMESHREADY_FUZZ=ON` (Clang only; see `fuzz/README.md`); it is not built by default and CI does not run it yet. Coverage reporting is deferred for now.
+CI (`.github/workflows/build.yml`) builds and tests in Release, runs the same test suite under AddressSanitizer and UndefinedBehaviorSanitizer, and builds the WebAssembly module and runs its smoke test and the viewer's. The actions named in the workflows are pinned by commit SHA. A libFuzzer target for the STL/PLY parsers is available behind `-DMESHREADY_FUZZ=ON` (Clang only; see `fuzz/README.md`); it is not built by default and CI does not run it yet. Coverage reporting is deferred for now.
 
 ## Usage
 
@@ -72,6 +72,8 @@ Duplicate points are always diagnosed, whether or not they are welded: the CLI p
 `--fill-holes` is off by default. `128` fills holes of up to 128 boundary edges and leaves longer boundaries unchanged. Rim faces folded sharply back over their neighbor (more than 135 degrees between normals) are removed from the holes that get filled, and reported as `rim_spike_faces_removed`; flat slivers stay; see `docs/hole-filling.md`.
 
 `--remove-small-components <n>` removes every connected component with fewer than `n` faces. `1` or less removes nothing. With `--keep-largest` it keeps only the largest component instead (ties go to the lowest face index) and the `<n>` value is ignored. Removal runs before hole filling.
+
+`--fix-non-manifold` splits vertices along non-manifold edges and at pinched vertices. Use PLY output with it. STL stores no shared vertices, and loading an STL joins equal positions, so the split copies become one vertex again and the non-manifold edges come back. With `.stl` output the tool still writes the file, because holes that the split made fillable stay filled, but it prints a warning and reports `non_manifold_edges_on_reload`, counted by loading the file it wrote. `non_manifold_edges` describes the mesh before writing.
 
 `--mark-added` writes a per-face `uchar` property named `added` on PLY output. `0` is a face that was already in the input and survived component removal. `1` is a face appended by this run (hole filling appends faces). The property is omitted unless the flag is set, so default PLY output stays the same. STL has no per-face properties; `--mark-added` with an `.stl` output is an error and does not write the file.
 

@@ -73,7 +73,10 @@ void print_usage(std::ostream& out) {
            "                                   oppositely oriented faces. No\n"
            "                                   faces are deleted; vertices are\n"
            "                                   duplicated per umbrella. Off\n"
-           "                                   unless this flag is set.\n"
+           "                                   unless this flag is set. Use PLY\n"
+           "                                   output: loading an STL joins the\n"
+           "                                   split vertices again, and the tool\n"
+           "                                   warns when that undoes the fix.\n"
            "  --fill-holes <max_boundary_edges>\n"
            "                                   Fill boundary loops of at most this\n"
            "                                   many edges. Off unless this flag is\n"
@@ -450,8 +453,11 @@ int run(int argc, char** argv) {
         remove_report = meshready::remove_small_components(mesh, min_faces, keep_largest);
     }
     meshready::RepairReport fix_report;
+    int vertices_split = 0;
     if (fix_non_manifold) {
+        const int vertices_before = mesh.vertex_count();
         fix_report = meshready::fix_non_manifold(mesh);
+        vertices_split = mesh.vertex_count() - vertices_before;
     }
     meshready::RepairReport fill_report;
     if (fill_holes) {
@@ -540,6 +546,18 @@ int run(int argc, char** argv) {
     meshready::write_mesh(output, soup, output_format);
     std::cout << "output_format: " << meshready::to_string(output_format) << "\n";
     std::cout << "wrote: " << output << "\n";
+    // STL repeats coordinates per triangle, and loading joins equal positions,
+    // so the split copies become one vertex again. Load the file to report
+    // what the next reader gets instead of guessing.
+    int non_manifold_edges_on_reload = -1;
+    if (vertices_split > 0 && meshready::is_stl(output_format)) {
+        non_manifold_edges_on_reload = meshready::load_mesh(output).mesh.non_manifold_edge_count();
+        std::cout << "non_manifold_edges_on_reload: " << non_manifold_edges_on_reload << "\n";
+        std::cerr << "meshready: warning: --fix-non-manifold split vertices (" << vertices_split
+                  << " added), but STL cannot store that: loading the file joins them again ("
+                  << non_manifold_edges_on_reload
+                  << " non-manifold edges on reload); write PLY to keep the fix\n";
+    }
 
     if (saw_report) {
         meshready::StatsReport report;
@@ -561,6 +579,7 @@ int run(int argc, char** argv) {
         report.remove_small_components = remove_report;
         report.fix_non_manifold_applied = fix_non_manifold;
         report.fix_non_manifold = fix_report;
+        report.non_manifold_edges_on_reload = non_manifold_edges_on_reload;
         meshready::write_stats_report(report_path, report);
         std::cout << "report: " << report_path << "\n";
     }
