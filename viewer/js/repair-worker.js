@@ -81,7 +81,7 @@ async function handle(message) {
         const input = new Uint8Array(message.bytes);
         const result = ready.repairMesh(input, message.filename, message.maxBoundaryEdges | 0,
             Boolean(message.removeFloating), Boolean(message.fixNonManifold),
-            Boolean(message.weldDuplicates));
+            Boolean(message.weldDuplicates), message.weldEpsilon);
         if (!result || !result.ok) {
             globalThis.postMessage({
                 type: "repair",

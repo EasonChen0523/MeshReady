@@ -42,6 +42,10 @@ elseif(MODE STREQUAL "bad_output_extension")
 elseif(MODE STREQUAL "duplicate_weld")
   set(args "${INPUT}" -o "${OUTPUT}" --weld-duplicates --weld-duplicates)
   set(expected_text "weld-duplicates given more than once")
+elseif(MODE STREQUAL "weld_epsilon_too_large")
+  # The tetrahedron's edges are 1 and 1.41 long.
+  set(args "${INPUT}" -o "${OUTPUT}" --weld-duplicates 0.9)
+  set(expected_text "is too large for this mesh")
 elseif(MODE STREQUAL "weld_negative_epsilon")
   # A negative epsilon starts with '-', so it is not consumed as the
   # optional value and is rejected as an unknown option.

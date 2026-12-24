@@ -93,8 +93,12 @@
         <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
         <details class="advanced">
           <summary>Advanced options</summary>
-          <label title="Merge duplicate points (vertices within 0.0001 units) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
+          <label title="Merge duplicate points (vertices within the weld epsilon) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
             <input id="weld-duplicates" type="checkbox"> Weld duplicate points
+          </label>
+          <label title="Vertices at most this far apart count as duplicates, in the units of the file. The default 0.0001 suits millimetres. Use a smaller value for a mesh stored in metres, or 0 for exact duplicates only. Repair refuses to weld with a value above half the median edge length. The report counts near duplicates with this value even when welding is off.">
+            Weld epsilon
+            <input id="weld-epsilon" type="number" min="0" step="any" value="0.0001" inputmode="decimal">
           </label>
           <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment keeps its own outer boundary, so hole filling leaves it as it is.">
             <input id="remove-floating" type="checkbox"> Remove floating (keep largest)

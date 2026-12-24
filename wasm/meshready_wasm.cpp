@@ -6,8 +6,10 @@
 // filling, like the CLI with --fill-holes and --mark-added, and it always
 // writes binary little-endian PLY. A duplicate-point diagnosis of the input
 // always runs and is recorded in the report. When the caller asks to weld
-// duplicate points, vertices within the default epsilon merge first (the
-// CLI's --weld-duplicates); remove-floating then keeps only the largest
+// duplicate points, vertices within the caller's epsilon merge first (the
+// CLI's --weld-duplicates <epsilon>), and an epsilon too large for the mesh is
+// returned as an error; the diagnosis uses the same epsilon whether or not the
+// caller welds. remove-floating then keeps only the largest
 // component (the CLI's --keep-largest); fix-non-manifold then splits those
 // edges (the CLI's --fix-non-manifold); hole filling runs last. That
 // weld -> remove -> fix -> fill order matches the CLI pipeline, and the
@@ -118,7 +120,8 @@ emscripten::val failure(const std::string& message) {
 
 emscripten::val repair_mesh(const emscripten::val& input, const std::string& filename,
                             int max_boundary_edges, bool remove_floating,
-                            bool fix_non_manifold, bool weld_duplicates) {
+                            bool fix_non_manifold, bool weld_duplicates,
+                            double weld_epsilon) {
     try {
         if (max_boundary_edges < 0) {
             throw std::runtime_error("max boundary edges must be a non-negative integer");
@@ -136,7 +139,7 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         meshready::LoadedMesh loaded = meshready::load_mesh_bytes(bytes, filename);
         meshready::HalfedgeMesh mesh = std::move(loaded.mesh);
         const meshready::DuplicatePointDiagnosis diagnosis =
-            meshready::diagnose_duplicate_points(mesh);
+            meshready::diagnose_duplicate_points(mesh, weld_epsilon);
         // Before side of the checklist, plus the input's non-manifold
         // segments so the viewer can paint the Before mesh pink too.
         const meshready::MeshStats input_stats = mesh.stats();
@@ -147,7 +150,7 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         // noise. It runs first so later passes see the welded topology.
         meshready::RepairReport weld_report;
         if (weld_duplicates) {
-            weld_report = meshready::weld_duplicate_points(mesh);
+            weld_report = meshready::weld_duplicate_points(mesh, weld_epsilon);
         }
         // Floating fragments have their own boundary loops, which hole
         // filling cannot patch; remove them first when asked, keeping only
@@ -185,7 +188,7 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         report.diagnosis = diagnosis;
         report.has_checklist = true;
         report.input_stats = input_stats;
-        report.diagnosis_after = meshready::diagnose_duplicate_points(mesh);
+        report.diagnosis_after = meshready::diagnose_duplicate_points(mesh, weld_epsilon);
         report.weld_duplicate_points_applied = weld_duplicates;
         report.weld_duplicate_points = weld_report;
         report.fill_holes_applied = true;

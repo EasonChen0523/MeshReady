@@ -14,8 +14,9 @@ struct SkippedBoundary {
 };
 
 // Result of one repair pass. Each pass fills only the counters it owns:
-// weld_duplicate_points fills vertices_merged, faces_removed and
-// weld_epsilon, fill_small_holes fills the hole counters,
+// weld_duplicate_points fills vertices_merged, faces_removed,
+// duplicate_faces_removed, opposite_face_pairs_kept and weld_epsilon,
+// fill_small_holes fills the hole counters,
 // remove_small_components fills components_removed and faces_removed, and
 // fix_non_manifold fills non_manifold_edges_fixed. The rest stay zero.
 struct RepairReport {
@@ -48,6 +49,11 @@ struct RepairReport {
     int faces_removed = 0;
     int non_manifold_edges_fixed = 0;
     int vertices_merged = 0;
+    // Repeated faces deleted after welding: same three vertices, same facing
+    // as an earlier face. Not part of faces_removed.
+    int duplicate_faces_removed = 0;
+    // Vertex triples left with one face in each facing after welding.
+    int opposite_face_pairs_kept = 0;
     double weld_epsilon = 0;
 };
 
@@ -59,6 +65,22 @@ struct RepairReport {
 // that only differ by float32 rounding are still caught. Callers repairing
 // scanner stitching gaps pass a larger epsilon explicitly.
 inline constexpr double kDefaultDuplicateEpsilon = 1e-4;
+
+// An epsilon is judged against the median edge length of the mesh, because the
+// file does not say which unit it uses. The default suits millimetres; on a
+// scan stored in metres it can be longer than the edges, and welding would
+// merge the whole surface into one point.
+//
+// Above kLargeEpsilonEdgeRatio of the median, shorter-than-usual edges start
+// to collapse: Large, a warning. Above kMaxEpsilonEdgeRatio, chains of ordinary
+// neighbors merge: TooLarge, and weld_duplicate_points refuses. A mesh without
+// an edge longer than zero (a point cloud) has no scale to compare with and is
+// always Ok.
+inline constexpr double kLargeEpsilonEdgeRatio = 0.1;
+inline constexpr double kMaxEpsilonEdgeRatio = 0.5;
+enum class EpsilonCheck { Ok, Large, TooLarge };
+const char* to_string(EpsilonCheck check);  // "ok", "large" or "too_large"
+EpsilonCheck check_duplicate_epsilon(double epsilon, double median_edge_length);
 
 // Read-only duplicate-point diagnosis of a mesh as loaded. Counts cover
 // every vertex in the mesh, including vertices no face uses. Note that STL
@@ -80,11 +102,17 @@ struct DuplicatePointDiagnosis {
     int exact_duplicate_vertices = 0;
     int near_duplicate_groups = 0;
     int near_duplicate_vertices = 0;
+    // Median length of the face edges that are longer than zero, or 0 when
+    // there are none. When epsilon_check is TooLarge, the near counts are
+    // mostly ordinary neighbors rather than duplicates.
+    double median_edge_length = 0;
+    EpsilonCheck epsilon_check = EpsilonCheck::Ok;
 };
 
 // Diagnose duplicate points without modifying the mesh. Throws
-// std::invalid_argument when epsilon is negative or not finite. Runs in
-// expected linear time with a spatial hash grid, not O(n^2).
+// std::invalid_argument when epsilon is negative or not finite. Uses a spatial
+// hash grid, not a pairwise scan, also when many vertices share one position
+// or lie within one epsilon.
 DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh,
                                                   double epsilon = kDefaultDuplicateEpsilon);
 
@@ -93,10 +121,25 @@ DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh,
 // position of its lowest-index vertex exactly; other vertices move to it.
 // Faces whose corners collapse to a repeated vertex are dropped and counted
 // in faces_removed (and added to the skipped-degenerate tally). Vertices no
-// face uses are kept unless they merge into another vertex. Sets
-// vertices_merged, faces_removed and weld_epsilon. A mesh with nothing to
-// merge is left unchanged. Throws std::invalid_argument when epsilon is
-// negative or not finite.
+// face uses are kept unless they merge into another vertex. A mesh with
+// nothing to merge and no repeated face is left unchanged. Throws
+// std::invalid_argument when epsilon is negative or not finite, and when it is
+// TooLarge for this mesh (see check_duplicate_epsilon); the mesh is then left
+// unchanged.
+//
+// Repeated faces are dropped afterwards. Two faces repeat each other when
+// they use the same three vertices with the same facing (the same cyclic
+// order); the first one stays and the others count in
+// duplicate_faces_removed. Otherwise two coincident surfaces would leave
+// every edge non-manifold, and fix_non_manifold would tear them into loose
+// triangles. Repeats that the input already had are dropped too, so a file
+// gives the same result whether its points were joined on load (STL) or here.
+//
+// Two faces on the same vertices with opposite facing are not repeats, and
+// both stay (one of each, counted in opposite_face_pairs_kept). They are the
+// two sides of a thin sheet, or the wall between two touching solids. Keeping
+// one side would leave a sheet with an arbitrary facing, and deleting both
+// would delete the sheet, so this pass does not choose.
 //
 // Welding is opt-in because duplicated vertices are sometimes intentional:
 // a PLY seam keeps two vertices at one position for UV or normal splits,

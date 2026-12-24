@@ -30,6 +30,7 @@ assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self"
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
 assert(indexHtml.includes('id="fix-non-manifold"'), "index.html has no fix-non-manifold checkbox");
 assert(indexHtml.includes('id="weld-duplicates"'), "index.html has no weld-duplicates checkbox");
+assert(/id="weld-epsilon"[^>]*value="0\.0001"/.test(indexHtml), "index.html has no weld-epsilon field with the default value");
 assert(indexHtml.includes("Boundary"), "index.html legend has no boundary entry");
 assert(indexHtml.includes("Non-manifold"), "index.html legend has no non-manifold entry");
 assert(indexHtml.includes("legend-icon icon-boundary"), "index.html legend has no red boundary icon");
@@ -58,6 +59,8 @@ assert(!mainJs.includes("parseMesh(buffer"), "main.js still parses on the main t
 assert(!mainJs.includes("boundaryEdges(parsed"), "main.js still computes boundary edges on the main thread");
 assert(mainJs.includes("fixNonManifold"), "main.js does not pass fixNonManifold");
 assert(mainJs.includes("weldDuplicates"), "main.js does not pass weldDuplicates");
+assert(/^\s+weldEpsilon,$/m.test(mainJs), "main.js does not pass weldEpsilon");
+assert(mainJs.includes("epsilon_check"), "main.js does not show the epsilon check");
 assert(!mainJs.includes("probeRepair"), "main.js still probes/loads repair on page load");
 assert(mainJs.includes("requestRender"), "main.js has no render-on-demand dirty flag");
 assert(mainJs.includes("renderChecklist"), "main.js has no before/after result cards");
@@ -98,6 +101,7 @@ assert(!viewJs.includes("0xff4d6d") && !viewJs.includes("0xff4dff"), "view.js st
 const repairWorkerJs = readFileSync(path.join(viewer, "js/repair-worker.js"), "utf-8");
 assert(repairWorkerJs.includes("MAX_MESH_BYTES"), "repair worker does not check the size limit");
 assert(repairWorkerJs.includes("Boolean(message.fixNonManifold)"), "repair worker does not pass fixNonManifold");
+assert(repairWorkerJs.includes("message.weldEpsilon"), "repair worker does not pass weldEpsilon");
 
 for (const vendored of ["vendor/three.module.js", "vendor/controls/OrbitControls.js"]) {
     const file = path.join(viewer, vendored);

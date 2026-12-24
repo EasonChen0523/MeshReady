@@ -8,8 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -549,119 +552,278 @@ private:
     std::vector<int> parent_;
 };
 
+// Vertices grouped by exact position. Ids are given in order of first use, so
+// a lower id always means a lower first vertex.
+struct ExactPositions {
+    std::vector<int> id;     // per vertex
+    std::vector<int> first;  // per id, the lowest vertex index there
+};
+
+ExactPositions group_exact_positions(const std::vector<Vec3>& positions) {
+    ExactPositions groups;
+    groups.id.reserve(positions.size());
+    std::unordered_map<Vec3, int, PositionHash, PositionEqual> ids;
+    ids.reserve(positions.size() * 2 + 1);
+    for (std::size_t index = 0; index < positions.size(); ++index) {
+        const auto inserted =
+            ids.emplace(positions[index], static_cast<int>(groups.first.size()));
+        if (inserted.second) {
+            groups.first.push_back(static_cast<int>(index));
+        }
+        groups.id.push_back(inserted.first->second);
+    }
+    return groups;
+}
+
 struct VertexClusters {
     // representative[i] is the lowest vertex index in i's cluster.
     std::vector<int> representative;
     int cluster_count = 0;
 };
 
-// Cluster vertices whose distance is at most epsilon (exact positions when
-// epsilon is 0). Expected linear time: exact hashing for epsilon == 0, a
-// spatial hash grid otherwise, never an O(n^2) pairwise scan.
-VertexClusters cluster_vertices(const std::vector<Vec3>& positions, double epsilon) {
-    require_valid_epsilon(epsilon);
-    const int count = static_cast<int>(positions.size());
-    UnionFind clusters(count);
-    if (count == 0) {
-        return VertexClusters{};
+struct GridCell {
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+    std::int64_t z = 0;
+    bool operator==(const GridCell& other) const noexcept {
+        return x == other.x && y == other.y && z == other.z;
     }
-    if (epsilon == 0) {
-        std::unordered_map<Vec3, int, PositionHash, PositionEqual> first_at;
-        first_at.reserve(positions.size() * 2 + 1);
-        for (int index = 0; index < count; ++index) {
-            const auto inserted =
-                first_at.emplace(positions[static_cast<std::size_t>(index)], index);
-            if (!inserted.second) {
-                clusters.unite(index, inserted.first->second);
-            }
-        }
-    } else {
-        // Grid cell at least epsilon wide, so only the 27 neighbouring
-        // cells can hold a vertex within epsilon. The cell is scaled up by
-        // powers of two when coordinates are huge next to epsilon, which
-        // keeps cell indices exactly representable; a wider cell only means
-        // more distance checks, never a missed pair.
-        double max_abs = 0;
-        for (const Vec3& position : positions) {
-            max_abs = std::max(max_abs, std::abs(position.x));
-            max_abs = std::max(max_abs, std::abs(position.y));
-            max_abs = std::max(max_abs, std::abs(position.z));
-        }
-        double cell = epsilon;
-        const double widest_needed = max_abs * 0x1p-40;
-        while (cell < widest_needed) {
-            cell *= 2;
-        }
-        struct Cell {
-            std::int64_t x = 0;
-            std::int64_t y = 0;
-            std::int64_t z = 0;
-            bool operator==(const Cell& other) const noexcept {
-                return x == other.x && y == other.y && z == other.z;
-            }
+};
+
+struct GridCellHash {
+    std::size_t operator()(const GridCell& cell) const noexcept {
+        std::size_t hash = std::hash<std::int64_t>{}(cell.x);
+        hash ^= std::hash<std::int64_t>{}(cell.y) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
+                (hash >> 2);
+        hash ^= std::hash<std::int64_t>{}(cell.z) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
+                (hash >> 2);
+        return hash;
+    }
+};
+
+bool within_epsilon(double dx, double dy, double dz, double epsilon) {
+    // Scaled first, so squaring a tiny or huge distance cannot under- or
+    // overflow.
+    dx /= epsilon;
+    dy /= epsilon;
+    dz /= epsilon;
+    return dx * dx + dy * dy + dz * dz <= 1;
+}
+
+// Join points within epsilon (> 0) of each other. The points must be distinct
+// positions; many copies of one position would otherwise be compared pairwise.
+//
+// The grid cell is at least epsilon wide, so only the 27 neighboring cells can
+// hold a match. Each cell is split into 8 subcells. A subcell is small enough
+// that all points in it are within epsilon, so they are one cluster without
+// comparing them, and a point needs only one match in each subcell nearby.
+// That keeps many distinct points inside one epsilon (a mesh in an unexpected
+// unit) from turning quadratic.
+void unite_near_points(const std::vector<Vec3>& points, double epsilon, UnionFind& clusters) {
+    double max_abs = 0;
+    for (const Vec3& point : points) {
+        max_abs = std::max({max_abs, std::abs(point.x), std::abs(point.y), std::abs(point.z)});
+    }
+    // Just under epsilon / sqrt(3), so the subcell diagonal is below epsilon.
+    double side = 0.57 * epsilon;
+    // Widened when coordinates are huge next to epsilon, which keeps cell
+    // indices exactly representable. A subcell can then be wider than epsilon,
+    // and its points have to be compared.
+    bool subcell_is_cluster = true;
+    const double widest_needed = max_abs * 0x1p-40;
+    while (side < widest_needed) {
+        side *= 2;
+        subcell_is_cluster = false;
+    }
+
+    struct Subcell {
+        int octant = 0;
+        int next_subcell = -1;  // in the same cell
+        int first_point = -1;
+        Vec3 low;
+        Vec3 high;
+    };
+    std::vector<Subcell> subcells;
+    std::vector<int> next_point(points.size(), -1);  // in the same subcell
+    std::unordered_map<GridCell, int, GridCellHash> first_subcell;
+    first_subcell.reserve(points.size() * 2 + 1);
+
+    for (int index = 0; index < static_cast<int>(points.size()); ++index) {
+        const Vec3& point = points[static_cast<std::size_t>(index)];
+        GridCell home;
+        int octant = 0;
+        const auto split = [&octant, side](double value, int bit) {
+            const std::int64_t fine = static_cast<std::int64_t>(std::floor(value / side));
+            const std::int64_t odd = fine & 1;
+            octant |= static_cast<int>(odd) << bit;
+            return (fine - odd) / 2;
         };
-        struct CellHash {
-            std::size_t operator()(const Cell& cell) const noexcept {
-                std::size_t hash = std::hash<std::int64_t>{}(cell.x);
-                hash ^= std::hash<std::int64_t>{}(cell.y) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
-                        (hash >> 2);
-                hash ^= std::hash<std::int64_t>{}(cell.z) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
-                        (hash >> 2);
-                return hash;
-            }
-        };
-        const auto cell_of = [cell](const Vec3& position) {
-            return Cell{static_cast<std::int64_t>(std::floor(position.x / cell)),
-                        static_cast<std::int64_t>(std::floor(position.y / cell)),
-                        static_cast<std::int64_t>(std::floor(position.z / cell))};
-        };
-        std::unordered_map<Cell, std::vector<int>, CellHash> grid;
-        grid.reserve(positions.size() * 2 + 1);
-        for (int index = 0; index < count; ++index) {
-            const Vec3& position = positions[static_cast<std::size_t>(index)];
-            const Cell home = cell_of(position);
-            for (std::int64_t dx = -1; dx <= 1; ++dx) {
-                for (std::int64_t dy = -1; dy <= 1; ++dy) {
-                    for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                        const auto found = grid.find(Cell{home.x + dx, home.y + dy, home.z + dz});
-                        if (found == grid.end()) {
+        home.x = split(point.x, 0);
+        home.y = split(point.y, 1);
+        home.z = split(point.z, 2);
+
+        int own_subcell = -1;
+        for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                    const auto found =
+                        first_subcell.find(GridCell{home.x + dx, home.y + dy, home.z + dz});
+                    if (found == first_subcell.end()) {
+                        continue;
+                    }
+                    const bool own_cell = dx == 0 && dy == 0 && dz == 0;
+                    for (int at = found->second; at >= 0;
+                         at = subcells[static_cast<std::size_t>(at)].next_subcell) {
+                        const Subcell& subcell = subcells[static_cast<std::size_t>(at)];
+                        if (own_cell && subcell.octant == octant) {
+                            own_subcell = at;
+                            if (subcell_is_cluster) {
+                                clusters.unite(index, subcell.first_point);
+                                continue;
+                            }
+                        }
+                        if (subcell_is_cluster &&
+                            clusters.find(index) == clusters.find(subcell.first_point)) {
                             continue;
                         }
-                        for (const int other : found->second) {
-                            const Vec3& candidate = positions[static_cast<std::size_t>(other)];
-                            const double ox = (position.x - candidate.x) / epsilon;
-                            if (ox < -1 || ox > 1) {
-                                continue;
-                            }
-                            const double oy = (position.y - candidate.y) / epsilon;
-                            if (oy < -1 || oy > 1) {
-                                continue;
-                            }
-                            const double oz = (position.z - candidate.z) / epsilon;
-                            if (oz < -1 || oz > 1) {
-                                continue;
-                            }
-                            if (ox * ox + oy * oy + oz * oz <= 1) {
+                        const auto gap = [](double value, double low, double high) {
+                            return std::max({low - value, value - high, 0.0});
+                        };
+                        if (!within_epsilon(gap(point.x, subcell.low.x, subcell.high.x),
+                                            gap(point.y, subcell.low.y, subcell.high.y),
+                                            gap(point.z, subcell.low.z, subcell.high.z),
+                                            epsilon)) {
+                            continue;
+                        }
+                        for (int other = subcell.first_point; other >= 0;
+                             other = next_point[static_cast<std::size_t>(other)]) {
+                            const Vec3& candidate = points[static_cast<std::size_t>(other)];
+                            if (within_epsilon(point.x - candidate.x, point.y - candidate.y,
+                                               point.z - candidate.z, epsilon)) {
                                 clusters.unite(index, other);
+                                if (subcell_is_cluster) {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
-            grid[home].push_back(index);
+        }
+
+        if (own_subcell < 0) {
+            const auto inserted = first_subcell.emplace(home, -1).first;
+            Subcell created;
+            created.octant = octant;
+            created.next_subcell = inserted->second;
+            created.first_point = index;
+            created.low = point;
+            created.high = point;
+            inserted->second = static_cast<int>(subcells.size());
+            subcells.push_back(created);
+        } else {
+            Subcell& subcell = subcells[static_cast<std::size_t>(own_subcell)];
+            next_point[static_cast<std::size_t>(index)] = subcell.first_point;
+            subcell.first_point = index;
+            subcell.low = Vec3{std::min(subcell.low.x, point.x), std::min(subcell.low.y, point.y),
+                               std::min(subcell.low.z, point.z)};
+            subcell.high = Vec3{std::max(subcell.high.x, point.x),
+                                std::max(subcell.high.y, point.y),
+                                std::max(subcell.high.z, point.z)};
         }
     }
+}
+
+// Cluster vertices whose distance is at most epsilon (exact positions when
+// epsilon is 0). Copies of one position are collapsed first and enter the grid
+// search as a single point.
+VertexClusters cluster_vertices(const std::vector<Vec3>& positions, const ExactPositions& exact,
+                                double epsilon) {
+    UnionFind clusters(static_cast<int>(exact.first.size()));
+    if (epsilon > 0) {
+        std::vector<Vec3> points;
+        points.reserve(exact.first.size());
+        for (const int vertex : exact.first) {
+            points.push_back(positions[static_cast<std::size_t>(vertex)]);
+        }
+        unite_near_points(points, epsilon, clusters);
+    }
     VertexClusters result;
-    result.representative.resize(static_cast<std::size_t>(count));
-    for (int index = 0; index < count; ++index) {
+    result.representative.reserve(positions.size());
+    for (std::size_t index = 0; index < positions.size(); ++index) {
         // UnionFind::unite always parents the larger root under the smaller,
-        // so each root is already the lowest index in its cluster.
-        result.representative[static_cast<std::size_t>(index)] = clusters.find(index);
-        if (result.representative[static_cast<std::size_t>(index)] == index) {
+        // so each root is the lowest id, and with it the lowest vertex, in its
+        // cluster.
+        const int representative =
+            exact.first[static_cast<std::size_t>(clusters.find(exact.id[index]))];
+        result.representative.push_back(representative);
+        if (representative == static_cast<int>(index)) {
             ++result.cluster_count;
         }
     }
     return result;
+}
+
+double median_edge_length(const TriangleSoup& soup) {
+    std::vector<double> lengths;
+    lengths.reserve(soup.faces.size() * 3);
+    for (const std::array<int, 3>& face : soup.faces) {
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const Vec3& a = soup.vertices[static_cast<std::size_t>(face[corner])];
+            const Vec3& b = soup.vertices[static_cast<std::size_t>(face[(corner + 1) % 3])];
+            const double size = std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+            // An edge between two copies of one position says nothing about
+            // the scale of the mesh.
+            if (size > 0 && std::isfinite(size)) {
+                lengths.push_back(size);
+            }
+        }
+    }
+    if (lengths.empty()) {
+        return 0;
+    }
+    const auto middle = lengths.begin() + static_cast<std::ptrdiff_t>(lengths.size() / 2);
+    std::nth_element(lengths.begin(), middle, lengths.end());
+    return *middle;
+}
+
+std::string short_number(double value) {
+    std::ostringstream out;
+    out << std::setprecision(3) << value;
+    return out.str();
+}
+
+struct TripleHash {
+    std::size_t operator()(const std::array<int, 3>& face) const noexcept {
+        std::size_t hash = std::hash<int>{}(face[0]);
+        hash ^= std::hash<int>{}(face[1]) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+        hash ^= std::hash<int>{}(face[2]) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+        return hash;
+    }
+};
+
+// Drop faces that repeat an earlier one: same vertices, same facing. A face
+// with the opposite facing is not a repeat and stays; see
+// weld_duplicate_points in repair.hpp. The other faces keep their order.
+void drop_repeated_faces(std::vector<std::array<int, 3>>& faces, RepairReport& report) {
+    // Rotated so the lowest vertex comes first, equal faces compare equal and
+    // opposite ones differ only by swapping the last two vertices.
+    std::unordered_set<std::array<int, 3>, TripleHash> seen;
+    seen.reserve(faces.size() * 2 + 1);
+    std::size_t kept = 0;
+    for (const std::array<int, 3> face : faces) {
+        std::array<int, 3> key = face;
+        std::rotate(key.begin(), std::min_element(key.begin(), key.end()), key.end());
+        if (!seen.insert(key).second) {
+            ++report.duplicate_faces_removed;
+            continue;
+        }
+        if (seen.count({key[0], key[2], key[1]}) != 0) {
+            ++report.opposite_face_pairs_kept;
+        }
+        faces[kept++] = face;
+    }
+    faces.resize(kept);
 }
 
 // Connected components as lists of face indices, in order of each
@@ -1089,6 +1251,31 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
 }  // namespace
 
 
+const char* to_string(EpsilonCheck check) {
+    switch (check) {
+    case EpsilonCheck::Large:
+        return "large";
+    case EpsilonCheck::TooLarge:
+        return "too_large";
+    case EpsilonCheck::Ok:
+        break;
+    }
+    return "ok";
+}
+
+EpsilonCheck check_duplicate_epsilon(double epsilon, double median_edge_length) {
+    if (!(median_edge_length > 0)) {
+        return EpsilonCheck::Ok;
+    }
+    if (epsilon > kMaxEpsilonEdgeRatio * median_edge_length) {
+        return EpsilonCheck::TooLarge;
+    }
+    if (epsilon > kLargeEpsilonEdgeRatio * median_edge_length) {
+        return EpsilonCheck::Large;
+    }
+    return EpsilonCheck::Ok;
+}
+
 DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh, double epsilon) {
     require_valid_epsilon(epsilon);
     DuplicatePointDiagnosis diagnosis;
@@ -1098,22 +1285,14 @@ DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh, doub
     if (count == 0) {
         return diagnosis;
     }
-    // Exact groups first: each distinct position gets an id, so the
-    // epsilon clusters below can tell whether they joined distinct
-    // positions or only exact copies of one position.
-    std::unordered_map<Vec3, int, PositionHash, PositionEqual> exact_id;
-    exact_id.reserve(soup.vertices.size() * 2 + 1);
-    std::vector<int> vertex_exact_id(static_cast<std::size_t>(count));
-    std::vector<int> exact_group_size;
-    for (int index = 0; index < count; ++index) {
-        const auto inserted =
-            exact_id.emplace(soup.vertices[static_cast<std::size_t>(index)],
-                             static_cast<int>(exact_group_size.size()));
-        if (inserted.second) {
-            exact_group_size.push_back(0);
-        }
-        vertex_exact_id[static_cast<std::size_t>(index)] = inserted.first->second;
-        ++exact_group_size[static_cast<std::size_t>(inserted.first->second)];
+    diagnosis.median_edge_length = median_edge_length(soup);
+    diagnosis.epsilon_check = check_duplicate_epsilon(epsilon, diagnosis.median_edge_length);
+    // Exact groups first, so the epsilon clusters below can tell whether they
+    // joined distinct positions or only exact copies of one position.
+    const ExactPositions exact = group_exact_positions(soup.vertices);
+    std::vector<int> exact_group_size(exact.first.size(), 0);
+    for (const int id : exact.id) {
+        ++exact_group_size[static_cast<std::size_t>(id)];
     }
     for (const int size : exact_group_size) {
         if (size >= 2) {
@@ -1124,7 +1303,7 @@ DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh, doub
     if (epsilon == 0) {
         return diagnosis;
     }
-    const VertexClusters clusters = cluster_vertices(soup.vertices, epsilon);
+    const VertexClusters clusters = cluster_vertices(soup.vertices, exact, epsilon);
     // A cluster is a near-duplicate group when it joins at least two
     // distinct exact positions; a cluster of exact copies alone is already
     // counted above and must not be counted again.
@@ -1132,7 +1311,7 @@ DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh, doub
     std::unordered_set<int> near_clusters;
     for (int index = 0; index < count; ++index) {
         const int representative = clusters.representative[static_cast<std::size_t>(index)];
-        const int id = vertex_exact_id[static_cast<std::size_t>(index)];
+        const int id = exact.id[static_cast<std::size_t>(index)];
         const auto inserted = cluster_first_exact_id.emplace(representative, id);
         if (!inserted.second && inserted.first->second != id) {
             near_clusters.insert(representative);
@@ -1153,7 +1332,17 @@ RepairReport weld_duplicate_points(HalfedgeMesh& mesh, double epsilon) {
     if (count == 0) {
         return report;
     }
-    const VertexClusters clusters = cluster_vertices(soup.vertices, epsilon);
+    const double median = median_edge_length(soup);
+    if (check_duplicate_epsilon(epsilon, median) == EpsilonCheck::TooLarge) {
+        throw std::invalid_argument(
+            "weld epsilon " + short_number(epsilon) + " is too large for this mesh: its median edge "
+            "length is " + short_number(median) + ", so welding would merge neighboring vertices "
+            "and collapse the surface. The file may use another unit than expected (metres "
+            "instead of millimetres, for example). Use an epsilon of at most " +
+            short_number(kLargeEpsilonEdgeRatio * median) + ", or 0 to merge exact duplicates only");
+    }
+    const VertexClusters clusters =
+        cluster_vertices(soup.vertices, group_exact_positions(soup.vertices), epsilon);
     report.vertices_merged = count - clusters.cluster_count;
     // Compact representatives in their original order; the representative
     // keeps its exact position, merged vertices move onto it.
@@ -1183,7 +1372,9 @@ RepairReport weld_duplicate_points(HalfedgeMesh& mesh, double epsilon) {
         }
         welded.faces.push_back(corners);
     }
-    if (report.vertices_merged == 0 && report.faces_removed == 0) {
+    drop_repeated_faces(welded.faces, report);
+    if (report.vertices_merged == 0 && report.faces_removed == 0 &&
+        report.duplicate_faces_removed == 0) {
         return report;
     }
     const int skipped = mesh.skipped_degenerate_face_count();
