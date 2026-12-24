@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -758,6 +759,45 @@ void test_hole_with_long_spike_chain_fills() {
     expect_consistent_orientation(mesh.to_soup());
 }
 
+// The flags must mark exactly the appended faces. Rim spike removal deletes
+// faces at the start of the pass, so a face count taken before filling would
+// leave the first new face unmarked.
+void test_added_face_flags_after_spike_removal() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_grid_hole_with_spike(nullptr), false);
+    const std::vector<std::array<int, 3>> before = mesh.to_soup().faces;
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.rim_spike_faces_removed, 1);
+    EXPECT_EQ(report.faces_added, 6);
+    const std::vector<unsigned char> flags = meshready::added_face_flags(mesh, report);
+    EXPECT_EQ(flags.size(), static_cast<std::size_t>(mesh.face_count()));
+    // The spike was the last input face and its tip the last vertex, so the
+    // surviving faces keep their indices and are exactly the unmarked ones.
+    const std::vector<std::array<int, 3>> after = mesh.to_soup().faces;
+    for (std::size_t face = 0; face < flags.size(); ++face) {
+        const bool existed = std::find(before.begin(), before.end(), after[face]) != before.end();
+        EXPECT_EQ(static_cast<int>(flags[face]), existed ? 0 : 1);
+    }
+}
+
+void test_added_face_flags_edge_cases() {
+    // No filling: a default report marks nothing. Empty mesh: no flags.
+    const HalfedgeMesh tetra = HalfedgeMesh::from_soup(make_tetrahedron(), false);
+    EXPECT(meshready::added_face_flags(tetra, RepairReport{}) == std::vector<unsigned char>(4, 0));
+    EXPECT(meshready::added_face_flags(HalfedgeMesh{}, RepairReport{}).empty());
+    // A report that cannot belong to the mesh is an error, not an overrun.
+    for (const int faces_added : {-1, 5}) {
+        RepairReport wrong;
+        wrong.faces_added = faces_added;
+        bool threw = false;
+        try {
+            (void)meshready::added_face_flags(tetra, wrong);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        EXPECT(threw);
+    }
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -778,6 +818,8 @@ int main() {
     test_hole_with_rim_spike_fills();
     test_rim_spike_kept_outside_filled_holes();
     test_hole_with_long_spike_chain_fills();
+    test_added_face_flags_after_spike_removal();
+    test_added_face_flags_edge_cases();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

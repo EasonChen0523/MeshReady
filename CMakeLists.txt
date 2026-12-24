@@ -107,6 +107,19 @@ add_test(
           --report ${CMAKE_CURRENT_BINARY_DIR}/demo_marked_report.json)
 set_tests_properties(cli_mark_added_demo PROPERTIES PASS_REGULAR_EXPRESSION "mark_added: 3")
 
+# Rim spike removal deletes faces before filling adds any. The flags must
+# still mark exactly the added faces, and the run must not fail when more
+# faces were removed than added.
+foreach(fixture rim_spike open_island)
+  add_test(
+    NAME cli_mark_added_${fixture}
+    COMMAND ${CMAKE_COMMAND}
+            -DPROG=$<TARGET_FILE:meshready>
+            -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/${fixture}.ply
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_${fixture}.ply
+            -P ${CMAKE_SOURCE_DIR}/tests/mark_added_flags.cmake)
+endforeach()
+
 add_test(
   NAME cli_mark_added_stl_rejected
   COMMAND ${CMAKE_COMMAND}

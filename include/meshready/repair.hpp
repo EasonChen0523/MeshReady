@@ -149,6 +149,17 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // below the outer boundary to keep an open surface open across repeated runs.
 RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges);
 
+// Per-face `added` flags for a mesh that fill_small_holes has just repaired:
+// 1 for each face the pass appended, 0 for every other face, in to_soup()
+// face order. fill_report is the report that call returned; a default report
+// (no filling) gives all zeros. New faces are always the last faces_added
+// faces. Do not derive them from a face count taken before the pass: rim
+// spike removal deletes faces first, so that count can point too far along,
+// or past the end. Throws std::invalid_argument when faces_added is negative
+// or larger than the mesh, which means the report belongs to another mesh.
+std::vector<unsigned char> added_face_flags(const HalfedgeMesh& mesh,
+                                            const RepairReport& fill_report);
+
 // Remove small connected components.
 //
 // When keep_largest is true, keep only the component with the most faces

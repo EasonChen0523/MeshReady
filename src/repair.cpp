@@ -1091,6 +1091,17 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     return report;
 }
 
+std::vector<unsigned char> added_face_flags(const HalfedgeMesh& mesh,
+                                            const RepairReport& fill_report) {
+    const int face_count = mesh.face_count();
+    if (fill_report.faces_added < 0 || fill_report.faces_added > face_count) {
+        throw std::invalid_argument("fill report does not match the mesh");
+    }
+    std::vector<unsigned char> flags(static_cast<std::size_t>(face_count), 0);
+    std::fill(flags.end() - fill_report.faces_added, flags.end(), static_cast<unsigned char>(1));
+    return flags;
+}
+
 RepairReport remove_small_components(HalfedgeMesh& mesh, int min_faces, bool keep_largest) {
     RepairReport report;
     const int face_count = mesh.face_count();
