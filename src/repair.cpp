@@ -783,6 +783,19 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
         }
     }
 
+    // Manifold edges by endpoint, so each vertex below visits only its own
+    // edges. Scanning every edge at every vertex is quadratic in mesh size.
+    // The pointers stay valid: `edges` is not modified after this.
+    std::vector<std::vector<const UndirectedEdgeUse*>> manifold_edges(
+        static_cast<std::size_t>(vertex_count));
+    for (const auto& entry : edges) {
+        const UndirectedEdgeUse& use = entry.second;
+        if (use.manifold()) {
+            manifold_edges[static_cast<std::size_t>(use.low)].push_back(&use);
+            manifold_edges[static_cast<std::size_t>(use.high)].push_back(&use);
+        }
+    }
+
     // face_vertex_new[face][corner] is the new vertex index for that corner.
     std::vector<std::array<int, 3>> face_vertex_new(static_cast<std::size_t>(face_count));
     TriangleSoup rebuilt;
@@ -812,16 +825,9 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
             }
             return root;
         };
-        for (const auto& entry : edges) {
-            const UndirectedEdgeUse& use = entry.second;
-            if (!use.manifold()) {
-                continue;
-            }
-            if (use.low != vertex && use.high != vertex) {
-                continue;
-            }
-            const int left = local_index.at(use.faces[0]);
-            const int right = local_index.at(use.faces[1]);
+        for (const UndirectedEdgeUse* use : manifold_edges[static_cast<std::size_t>(vertex)]) {
+            const int left = local_index.at(use->faces[0]);
+            const int right = local_index.at(use->faces[1]);
             const int left_root = find_root(left);
             const int right_root = find_root(right);
             if (left_root != right_root) {
