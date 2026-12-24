@@ -234,7 +234,7 @@ function renderDiagnosis(mesh, filename) {
     } else {
         verdictEl.appendChild(verdictBadge("Repairable", "warn",
             "Problems found (see cards). Press Repair in step 3; " +
-            "the largest true boundary stays open."));
+            "the outer boundary of each separate piece stays open."));
     }
     const grid = document.createElement("div");
     grid.className = "check-grid";
@@ -243,7 +243,7 @@ function renderDiagnosis(mesh, filename) {
             icon: "holes", label: "Holes", value: fmtCount(holes),
             status: holes > 0 ? "warn" : "ok", iconClass: "icon-boundary",
             tooltip: `Boundary loops beyond the open scan boundary: ${d.boundaryLoops} loops total. ` +
-                "Small holes are filled by Repair; the largest true boundary is kept open.",
+                "Small holes are filled by Repair; the outer boundary of each separate piece is kept open.",
         }),
         checkCard({
             icon: "loops", label: "Boundary loops", value: fmtCount(d.boundaryLoops),
@@ -285,7 +285,7 @@ function renderDiagnosis(mesh, filename) {
             tooltip: d.closedShell
                 ? "Watertight: no boundary loops, no non-manifold edges."
                 : "Not closed. An open intraoral scan surface is expected to stay open: " +
-                    "the largest true boundary is preserved on purpose and is not by itself a defect.",
+                    "outer boundaries are kept on purpose and are not by themselves a defect.",
         }),
         checkCard({
             icon: "faces", label: "Faces · Vertices",
@@ -470,7 +470,7 @@ function addRow(list, label, value) {
 // Step 4 result: same icon cards as step 2, big before -> after numbers.
 // Status judges the After side. Boundary rows are the exception: an
 // intraoral scan is an open surface, so a remaining boundary is expected
-// (largest true boundary preserved) and stays neutral, not a failure.
+// (outer boundaries are kept) and stays neutral, not a failure.
 // Explanation lives in tooltips; the full report detail is collapsed
 // under "Details" in showReport.
 function resultStatus(key, afterValue, data) {
@@ -492,7 +492,9 @@ function resultStatus(key, afterValue, data) {
             return "ok";
         }
         const fill = data.repairs && data.repairs.fill_small_holes;
-        if (fill && typeof fill === "object" && fill.largest_boundary_preserved) {
+        if (fill && typeof fill === "object" &&
+            (Number.isFinite(fill.outer_boundaries_kept)
+                ? fill.outer_boundaries_kept > 0 : fill.largest_boundary_preserved)) {
             return "info";
         }
         return "warn";
@@ -519,7 +521,7 @@ function renderChecklist(data) {
     const closedTooltip = closed
         ? "Closed shell: no boundary loops and no non-manifold edges."
         : "Not a closed shell. An open intraoral scan surface is expected to stay open: " +
-            "the largest true boundary is preserved on purpose and is not by itself a defect.";
+            "outer boundaries are kept on purpose and are not by themselves a defect.";
     if (!checklist || !checklist.before || !checklist.after) {
         // Old report without a checklist: verdict + closed-shell card only.
         const badgeRow = document.createElement("p");
@@ -536,7 +538,12 @@ function renderChecklist(data) {
         return wrap;
     }
     const before = checklist.before;
-    const holesOf = (side) => Math.max((side.boundary_loops || 0) - 1, 0);
+    // Loops that are not the outer boundary of a piece. Reports written
+    // before outer_boundaries_kept existed count one open boundary.
+    const fillReport = data.repairs && data.repairs.fill_small_holes;
+    const outerKept = fillReport && Number.isFinite(fillReport.outer_boundaries_kept)
+        ? fillReport.outer_boundaries_kept : 1;
+    const holesOf = (side) => Math.max((side.boundary_loops || 0) - outerKept, 0);
     const remaining = holesOf(after) + Math.max((after.components || 1) - 1, 0) +
         (duplicateCount(after, "exact_duplicate_vertices") || 0) +
         (duplicateCount(after, "near_duplicate_vertices") || 0) +
@@ -569,7 +576,7 @@ function renderChecklist(data) {
             value: ba(before.boundary_loops, after.boundary_loops),
             status: resultStatus("boundary_loops", after.boundary_loops, data),
             iconClass: "icon-boundary",
-            tooltip: "One remaining loop is the open edge of the scan, kept on purpose.",
+            tooltip: "The outer boundary of each separate piece is kept open on purpose.",
         }),
         checkCard({
             icon: "boundary", label: "Boundary edges",
@@ -702,6 +709,7 @@ function showReport(text, filename, extras = null) {
                 ["faces_added", "Faces added"],
                 ["rim_spike_faces_removed", "Rim spikes removed"],
                 ["vertices_added", "Vertices added"],
+                ["outer_boundaries_kept", "Outer boundaries kept"],
                 ["largest_boundary_preserved", "Largest boundary kept"],
             ]) {
                 if (fill[key] !== undefined) {

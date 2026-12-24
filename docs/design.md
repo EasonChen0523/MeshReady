@@ -25,6 +25,7 @@ There is no third-party mesh library. The half-edge structure, the file parsers,
 | Behavior | CLI | WASM viewer |
 | --- | --- | --- |
 | Hole filling | off unless `--fill-holes <n>` | always runs, with the viewer's max hole boundary |
+| Filling outer boundaries | only with `--fill-all-boundaries` | never |
 | `added` face property | only with `--mark-added` (PLY only) | always written |
 | Duplicate-point diagnosis | always, read-only, in stdout and the report | always, in the report |
 | Duplicate-point welding | off unless `--weld-duplicates [epsilon]` | optional Weld duplicate points checkbox (default epsilon) |
@@ -84,8 +85,8 @@ Coordinates are `double` internally. The ASCII PLY writer stores them as `double
 Hole filling is for open surfaces. Intraoral scans are one example: the scan is not a closed solid, and the outer silhouette is a real boundary. The algorithm is in `docs/hole-filling.md`.
 
 - Fill a boundary loop only when its edge count is at most `max_boundary_edges`.
-- When two or more loops exist, keep the largest (edge count, then perimeter) unfilled.
-- A lone loop within the threshold is filled. That closes one small hole in an otherwise closed mesh.
+- Keep the outer boundary of every connected component unfilled, unless `--fill-all-boundaries` is given.
+- A component whose largest opening is at most a quarter of the area of the rest is closed apart from its holes; all of its loops are holes.
 - Skip loops that touch a non-manifold edge or vertex.
 - Do not add faces merely to force every open surface to be watertight.
 

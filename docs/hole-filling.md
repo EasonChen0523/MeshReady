@@ -4,15 +4,31 @@
 
 ## Which loops are filled
 
-Loops are the closed boundary walks described in `docs/design.md`. They are ordered by discovery.
+Loops are the closed boundary walks described in `docs/design.md`. They are judged separately in each connected component (faces joined by shared edges), so every separate piece keeps its own outer boundary.
 
-The largest loop has the greatest edge count. An equal count is broken by the longer perimeter. If the perimeter also ties, the earlier loop is the largest.
+1. The boundary edges of a component are grouped where they meet at a vertex. Non-manifold edges join a group too, so an outer boundary that they interrupt is still recognized, although the boundary walk finds no loop there.
+2. The largest group is the one with the longest bounding-box diagonal; a tie goes to the longer perimeter. Edge counts are not used: a finely sampled hole can have more edges than the coarse boundary around it. In a flat piece the boundary around everything always has the longest diagonal, however jagged a hole is.
+3. The largest group is the outer boundary when closing it would take more than a quarter of the area of the rest of the component. The rest is the surface plus the other openings closed. Otherwise the piece is closed apart from its holes, and all of its loops are holes, the largest included.
 
-When the mesh has two or more loops, that largest loop is left unfilled. It is the outer boundary of an open surface. A mesh with one loop is treated as a closed surface with a hole: the loop is filled when its edge count is at most `max_boundary_edges`, unless the loop turns out to be the outer boundary of an already triangulated open surface (see below).
+The area of an opening is that of a cone from the centroid of its edges. The enclosed vector area would be simpler, but it cancels out where a boundary curls around the piece, such as a tube wall with a slit, and would make an open piece look closed.
+
+| Piece | Opening / rest | Result |
+| --- | --- | --- |
+| flat patch | 1 | kept open |
+| hemisphere | 0.5 | kept open |
+| tetrahedron without one face | 0.33 | kept open |
+| sphere open 60 degrees around its axis | 0.25 | limit |
+| cube without one side | 0.2 | filled |
+| octahedron without one face | 0.14 | filled |
+
+Shape alone cannot tell a deep open cup from a box with a side missing. A cup deeper than one and a half times its radius counts as closed and is capped when its rim is within the threshold. Set the threshold below the rim length to keep such a piece open.
+
+If the largest group is broken by a non-manifold edge, any other loop over the same area limit stays open too, because it cannot be told which of them is the outer boundary. Smaller holes are filled as usual.
+
+`fill_outer_boundaries` (CLI `--fill-all-boundaries`, off by default, not offered in the viewer) turns this classification off and treats every loop as a hole. A flat piece then gets a second layer of faces on top of the first.
 
 A loop is also skipped when it is longer than the threshold, or when it touches non-manifold geometry. A vertex counts as non-manifold when it is an endpoint of a non-manifold edge, when it is repeated on the loop, when its boundary degree is not two, or when the faces around it form more than one umbrella. Skipped loops are returned with a reason:
 
-- `largest boundary preserved`
 - `exceeds max_boundary_edges`
 - `boundary too long to triangulate`
 - `touches non-manifold edge`
@@ -20,19 +36,16 @@ A loop is also skipped when it is longer than the threshold, or when it touches 
 - `degenerate boundary`
 - `cannot triangulate boundary`
 - `boundary is the outer boundary of an open surface`
+- `large opening beside a broken outer boundary`
 - `could not insert patch`
 
 ## `largest_boundary_preserved`
 
-The report field `largest_boundary_preserved` (CLI output and JSON) means the largest loop is still present in the mesh after repair. Despite the name, it does not necessarily mean the loop was deliberately preserved as the outer boundary: it is also true when the largest loop was skipped for exceeding `max_boundary_edges`, or skipped for another reason such as touching non-manifold geometry. It is false when the mesh had no boundary loops at all, and when the largest loop itself was filled (a lone in-threshold loop). Read it as "largest boundary remaining"; the name is kept for compatibility. The `skipped` list gives the actual reason each unfilled loop was left alone.
+The report field `largest_boundary_preserved` (CLI output and JSON) means the largest loop is still present in the mesh after repair. Despite the name, it does not necessarily mean the loop was deliberately preserved as the outer boundary: it is also true when the largest loop was skipped for exceeding `max_boundary_edges`, or skipped for another reason such as touching non-manifold geometry. It is false when the mesh had no boundary loops at all, and when the largest loop itself was filled. Here largest means the most edges. Read it as "largest boundary remaining"; the name is kept for compatibility. `outer_boundaries_kept` counts the loops that were left open as outer boundaries. The `skipped` list gives the actual reason each unfilled loop was left alone.
 
 ## Limits
 
 `max_boundary_edges` is at most 512. The CLI, the viewer, and the WebAssembly entry point all reject larger values, and the triangulation itself refuses loops longer than 512 edges, so no caller can make the O(n^3) dynamic program run on an unbounded n. A loop longer than 512 edges is skipped as `boundary too long to triangulate`, even when the requested threshold is larger.
-
-## A lone loop is not always a hole
-
-A triangulated open surface (a grid patch, for example) also has exactly one boundary loop, and filling it would cover triangles that are already there. Before triangulating a lone loop, the fill checks whether any fan diagonal of the loop already exists as a mesh edge; if one does, the loop is skipped as `boundary is the outer boundary of an open surface`. If the patch still cannot be inserted, a lone loop is reported the same way instead of as `degenerate boundary`, which said nothing about what actually happened. A loop with fewer than three edges is still `degenerate boundary`, and a loop whose triangulation produces no usable triangle (a collinear loop, for example) is `cannot triangulate boundary`.
 
 ## Triangulation
 
@@ -46,7 +59,7 @@ If that search does not produce n - 2 triangles, the hole is filled with a fan f
 
 Scanner noise often leaves a triangle on a hole rim that is folded back over the surface: one corner is a rim vertex with no other face, and the triangle hangs off the surface by its opposite edge. A patch built against such a spike folds along it.
 
-When the mesh has two or more boundary loops, a hole that is filled loses these spikes first. A rim face is removed only when all of these hold:
+A hole that is filled loses these spikes first. A rim face is removed only when all of these hold:
 
 - One of its corners has no other face, and it hangs off the surface by the opposite edge.
 - It folds sharply back over the face across that edge: their normals differ by more than 135 degrees, which leaves less than 45 degrees between the faces. A flat continuation is 0 degrees and a face lying on top of its neighbor is 180. The limit sits above the sharpest edges of ordinary solids (cube 90, regular tetrahedron 109.5, equilateral prism 120).
@@ -55,9 +68,9 @@ When the mesh has two or more boundary loops, a hole that is filled loses these 
 
 Flat faces stay, including needle-thin slivers. So does a fan of slivers that each lie nearly flat against the next one; the patch is built around them. Each removal shortens the loop by one edge, down to three, and drops the tip vertex. Other unused vertices are kept.
 
-Removal belongs to the hole. If the hole is then skipped, or its patch cannot be inserted, its spikes stay in the mesh, and `rim_spike_faces_removed` counts only faces that were really deleted. The largest loop, a lone loop, a three-edge loop and loops over the threshold are never touched.
+Removal belongs to the hole. If the hole is then skipped, or its patch cannot be inserted, its spikes stay in the mesh, and `rim_spike_faces_removed` counts only faces that were really deleted. Outer boundaries, three-edge loops and loops over the threshold are never touched.
 
-As a second guard, with two or more loops a patch triangle may not use an edge the mesh already has as a diagonal, since `add_triangle()` would reject it.
+As a second guard, a patch triangle may not use an edge the mesh already has as a diagonal, since `add_triangle()` would reject it.
 
 Removing a full ring of faces around every hole was tried as an alternative and made results worse on a real intraoral scan: holes grew past the threshold, neighboring holes merged, a small island was cut off, and new non-manifold vertices caused more holes to be skipped.
 
@@ -67,6 +80,4 @@ Liepa 2003 also splits the new triangles until their edges are comparable to the
 
 ## Repeated runs
 
-A second call adds nothing when the mesh is already closed, or when every remaining loop is longer than the threshold. That is the intended use: set `max_boundary_edges` below the outer boundary (128 is a starting point for the small holes of an intraoral scan).
-
-If every loop is within the threshold and more than one loop exists, the first call keeps the largest. A later call then sees a single in-threshold loop and fills it. The threshold, not a second pass, is what keeps an open surface open.
+A second call normally adds nothing: outer boundaries are recognized by shape, not by how many loops are left. The exception is a piece right at the area limit, because a curved patch can have more area than the cone its opening was measured by.

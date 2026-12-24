@@ -483,8 +483,8 @@ void test_fix_then_fill() {
     // Vertex-touch case: one extra triangle shares only vertex 4 with the
     // open cube, so there is no non-manifold edge, only a pinched vertex.
     // Filling before fixing skips both loops; after fixing, vertex 4 is
-    // split in two, the 3-edge loop fills, and the 4-edge cube hole is kept
-    // as the largest loop.
+    // split in two, the 4-edge cube hole fills, and the loose triangle stays
+    // open as a piece of its own.
     TriangleSoup vertex_touch = make_open_cube();
     vertex_touch.vertices.push_back(Vec3{-1, 0, 1});
     vertex_touch.vertices.push_back(Vec3{-1, -1, 1});
@@ -499,15 +499,14 @@ void test_fix_then_fill() {
     EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
     const auto filled_vertexed = meshready::fill_small_holes(fixed_vertexed, 32);
     EXPECT_EQ(filled_vertexed.holes_filled, 1);
-    EXPECT_EQ(filled_vertexed.faces_added, 1);
+    EXPECT_EQ(filled_vertexed.faces_added, 2);
     EXPECT_EQ(fixed_vertexed.boundary_loop_count(), 1);
     EXPECT_EQ(fixed_vertexed.non_manifold_edge_count(), 0);
 
     // Edge-touch case: three extra triangles share edge 4-8 with each
     // other, so that edge is non-manifold and the cube hole is skipped.
-    // After fixing, the three fan triangles are isolated, so the first fill
-    // closes their 3-edge loops and keeps the 4-edge cube hole; a second
-    // fill then closes the cube hole as a lone loop.
+    // After fixing, the three fan triangles are isolated open pieces and stay
+    // open. The cube hole fills in the first run, and a second adds nothing.
     TriangleSoup edge_touch = make_open_cube();
     edge_touch.vertices.push_back(Vec3{-1, -1, 2});
     edge_touch.vertices.push_back(Vec3{-1, 0, 2});
@@ -524,13 +523,13 @@ void test_fix_then_fill() {
     EXPECT_EQ(edge_fix.non_manifold_edges_fixed, 1);
     EXPECT_STATS(fixed_edged, 17, 13, 26, 4, 4, 0);
     const auto first_fill = meshready::fill_small_holes(fixed_edged, 32);
-    EXPECT_EQ(first_fill.holes_filled, 3);
-    EXPECT_EQ(first_fill.faces_added, 3);
-    EXPECT_EQ(fixed_edged.boundary_loop_count(), 1);
+    EXPECT_EQ(first_fill.holes_filled, 1);
+    EXPECT_EQ(first_fill.faces_added, 2);
+    EXPECT_EQ(first_fill.outer_boundaries_kept, 3);
+    EXPECT_EQ(fixed_edged.boundary_loop_count(), 3);
     const auto second_fill = meshready::fill_small_holes(fixed_edged, 32);
-    EXPECT_EQ(second_fill.holes_filled, 1);
-    EXPECT_EQ(second_fill.faces_added, 2);
-    EXPECT_EQ(fixed_edged.boundary_loop_count(), 0);
+    EXPECT_EQ(second_fill.holes_filled, 0);
+    EXPECT_EQ(fixed_edged.boundary_loop_count(), 3);
     EXPECT_EQ(fixed_edged.non_manifold_edge_count(), 0);
 }
 

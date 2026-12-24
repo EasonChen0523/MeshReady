@@ -8,6 +8,7 @@ These files are hand-written triangle meshes for tests and examples. They are no
 - `duplicate_points.ply` is a square split along a duplicated seam (ASCII PLY).
 - `rim_spike.ply` is a flat grid with one hole that has a folded sliver triangle on its rim (ASCII PLY).
 - `three_rim_spikes.ply` is a flat grid with a one-triangle hole that has a folded triangle on each side, so repair removes more faces than it adds (ASCII PLY).
+- `ring_coarse_rim.ply` is a flat ring whose hole has 32 edges and whose outer rim has 8 (ASCII PLY).
 - `open_island.ply` is a flat grid beside a separate two-triangle square (ASCII PLY).
 
 Do not add real patient data, real scans, or third-party datasets here. The tests also build meshes in code; those meshes are synthetic as well.

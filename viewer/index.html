@@ -34,7 +34,7 @@
     <h2><span class="step-number">1</span> Load a mesh</h2>
     <div class="drop-zone" id="drop-zone">
       <p class="drop-title">Drop an STL or PLY file here</p>
-      <p class="drop-sub">Diagnosis runs automatically. The largest true boundary of an open scan is kept, never filled.</p>
+      <p class="drop-sub">Diagnosis runs automatically. The outer boundary of every separate piece is kept, never filled.</p>
       <div class="drop-actions">
         <label class="file primary">Choose mesh
           <input id="before-file" type="file" accept=".stl,.ply,.STL,.PLY">
@@ -89,14 +89,14 @@
         <h2><span class="step-number">3</span> Repair</h2>
         <button id="repair" class="repair-button" type="button" disabled>Repair</button>
         <button id="cancel-repair" type="button" hidden>Cancel repair</button>
-        <p class="meta">Safe defaults: fill small holes (up to 128 edges), keep the largest true boundary open.</p>
+        <p class="meta">Safe defaults: fill small holes (up to 128 edges), keep the outer boundary of every separate piece open.</p>
         <p id="repair-note" class="meta">Repair module loads on first Repair.</p>
         <details class="advanced">
           <summary>Advanced options</summary>
           <label title="Merge duplicate points (vertices within 0.0001 units) before the other repairs. Off by default: PLY seams duplicate vertices on purpose for UV or normal splits, and welding destroys the split. The report always diagnoses duplicate points either way.">
             <input id="weld-duplicates" type="checkbox"> Weld duplicate points
           </label>
-          <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment has its own boundary loop that hole filling cannot patch, so clear it first.">
+          <label title="Remove floating fragments before hole filling, keeping only the largest component. A floating fragment keeps its own outer boundary, so hole filling leaves it as it is.">
             <input id="remove-floating" type="checkbox"> Remove floating (keep largest)
           </label>
           <label title="Split non-manifold edges (edges shared by more than two faces) before hole filling, by duplicating vertices. Faces are kept; only vertices are split.">

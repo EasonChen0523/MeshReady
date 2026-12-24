@@ -38,6 +38,10 @@ struct RepairReport {
     // historical name for compatibility; read it as "largest boundary
     // remaining".
     bool largest_boundary_preserved = false;
+    // Loops left open because each is the outer boundary of its connected
+    // component. An outer boundary broken by non-manifold edges is not a
+    // loop that could be filled and is not counted.
+    int outer_boundaries_kept = 0;
     std::vector<SkippedBoundary> skipped;
 
     int components_removed = 0;
@@ -112,29 +116,31 @@ inline constexpr int kMaxBoundaryEdges = 512;
 
 // Fill boundary loops that have at most max_boundary_edges edges.
 //
-// Closed loops are found with the half-edge walk. The largest loop (most
-// edges, then the longer perimeter) is kept whenever the mesh has two or more
-// loops, so an open surface is not forced watertight. A lone loop is a hole
-// in an otherwise closed surface and is filled when it is small enough,
-// unless it is the outer boundary of an already triangulated open surface:
-// a lone loop whose fan diagonal already exists as a mesh edge, or whose
-// patch cannot be inserted, is skipped as the outer boundary instead of
-// being reported as degenerate. Loops that touch a non-manifold edge or
-// vertex are skipped.
+// Closed loops are found with the half-edge walk and judged separately in each
+// connected component (faces joined by shared edges). The largest boundary of
+// a component, by bounding-box diagonal, is its outer boundary when closing it
+// would take more than a quarter of the area of the rest of the component:
+// its faces, plus its other openings closed. It is then kept open. Otherwise
+// the piece is closed apart from its holes, and every loop is a hole. The
+// number of edges does not matter for this, only for max_boundary_edges.
 //
-// With two or more loops, folded rim spikes are removed from each hole that is
-// filled: a face with a rim corner no other face uses, whose normal differs by
+// Where the largest boundary is broken by non-manifold edges, any other loop
+// over the same area limit is kept open too, because it cannot be told which
+// of them is the outer boundary. Loops that touch a non-manifold edge or
+// vertex are skipped. fill_outer_boundaries turns the classification off and
+// treats every loop as a hole; all other limits still apply.
+//
+// Folded rim spikes are removed from each hole that is filled: a face with a rim corner no other face uses, whose normal differs by
 // more than 135 degrees from the face it hangs from. Faces that are flat, or
 // bent less than that, stay, however thin they are. So does a triangle too thin
 // for its normal to be trusted (height under 1/1000 of its longest edge), and
 // a face whose neighbor has no other face attached, so a component is never
 // used up. Each removal shortens the loop by one edge, down to three, and the
 // unused tip vertex is dropped. The count is rim_spike_faces_removed. If the
-// hole is then skipped or its patch cannot be inserted, its spikes stay. The
-// largest loop and lone loops are not touched.
+// hole is then skipped or its patch cannot be inserted, its spikes stay.
 //
-// With two or more loops, a patch triangle may not use an edge the mesh
-// already has as a diagonal; such a patch could not be inserted.
+// A patch triangle may not use an edge the mesh already has as a diagonal;
+// such a patch could not be inserted.
 //
 // Each filled loop is reversed to match the winding of the neighboring faces
 // and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted
@@ -144,12 +150,12 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // length and fairs only the new interior vertices. This pass does neither, so
 // vertices_added stays 0 and existing vertices are not moved.
 //
-// Running the fill again adds nothing once every remaining loop is longer
-// than max_boundary_edges, or the mesh is closed. If every loop is within the
-// threshold and more than one loop exists, the first call keeps the largest
-// and a later call sees one in-threshold loop and fills it. Choose a threshold
-// below the outer boundary to keep an open surface open across repeated runs.
-RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges);
+// Running the fill again normally adds nothing: outer boundaries are recognized
+// by shape, not by how many loops are left. The one exception is a piece right
+// at the area limit, because a curved patch can be larger than the opening it
+// was measured by.
+RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
+                              bool fill_outer_boundaries = false);
 
 // Per-face `added` flags for a mesh that fill_small_holes has just repaired:
 // 1 for each face the pass appended, 0 for every other face, in to_soup()
