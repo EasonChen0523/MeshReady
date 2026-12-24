@@ -664,6 +664,39 @@ VertexClusters cluster_vertices(const std::vector<Vec3>& positions, double epsil
     return result;
 }
 
+struct TripleHash {
+    std::size_t operator()(const std::array<int, 3>& face) const noexcept {
+        std::size_t hash = std::hash<int>{}(face[0]);
+        hash ^= std::hash<int>{}(face[1]) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+        hash ^= std::hash<int>{}(face[2]) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+        return hash;
+    }
+};
+
+// Drop faces that repeat an earlier one: same vertices, same facing. A face
+// with the opposite facing is not a repeat and stays; see
+// weld_duplicate_points in repair.hpp. The other faces keep their order.
+void drop_repeated_faces(std::vector<std::array<int, 3>>& faces, RepairReport& report) {
+    // Rotated so the lowest vertex comes first, equal faces compare equal and
+    // opposite ones differ only by swapping the last two vertices.
+    std::unordered_set<std::array<int, 3>, TripleHash> seen;
+    seen.reserve(faces.size() * 2 + 1);
+    std::size_t kept = 0;
+    for (const std::array<int, 3> face : faces) {
+        std::array<int, 3> key = face;
+        std::rotate(key.begin(), std::min_element(key.begin(), key.end()), key.end());
+        if (!seen.insert(key).second) {
+            ++report.duplicate_faces_removed;
+            continue;
+        }
+        if (seen.count({key[0], key[2], key[1]}) != 0) {
+            ++report.opposite_face_pairs_kept;
+        }
+        faces[kept++] = face;
+    }
+    faces.resize(kept);
+}
+
 // Connected components as lists of face indices, in order of each
 // component's lowest face index. Faces are joined when they share an
 // (undirected) edge, including non-manifold edges; faces that meet only at
@@ -1183,7 +1216,9 @@ RepairReport weld_duplicate_points(HalfedgeMesh& mesh, double epsilon) {
         }
         welded.faces.push_back(corners);
     }
-    if (report.vertices_merged == 0 && report.faces_removed == 0) {
+    drop_repeated_faces(welded.faces, report);
+    if (report.vertices_merged == 0 && report.faces_removed == 0 &&
+        report.duplicate_faces_removed == 0) {
         return report;
     }
     const int skipped = mesh.skipped_degenerate_face_count();

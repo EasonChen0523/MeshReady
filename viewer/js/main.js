@@ -737,6 +737,12 @@ function showReport(text, filename, extras = null) {
                 if (welded.faces_removed !== undefined) {
                     addRow(list, "Weld faces removed", String(welded.faces_removed));
                 }
+                if (welded.duplicate_faces_removed !== undefined) {
+                    addRow(list, "Duplicate faces removed", String(welded.duplicate_faces_removed));
+                }
+                if (welded.opposite_face_pairs_kept !== undefined) {
+                    addRow(list, "Opposite-facing pairs kept", String(welded.opposite_face_pairs_kept));
+                }
             }
         }
         const removed = repairs.remove_small_components;

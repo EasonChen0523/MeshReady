@@ -138,7 +138,10 @@ std::string stats_report_json(const StatsReport& report) {
         out << "      \"status\": \"applied\",\n";
         out << "      \"epsilon\": " << format_double(welded.weld_epsilon) << ",\n";
         out << "      \"vertices_merged\": " << welded.vertices_merged << ",\n";
-        out << "      \"faces_removed\": " << welded.faces_removed << "\n";
+        out << "      \"faces_removed\": " << welded.faces_removed << ",\n";
+        out << "      \"duplicate_faces_removed\": " << welded.duplicate_faces_removed << ",\n";
+        out << "      \"opposite_face_pairs_kept\": " << welded.opposite_face_pairs_kept
+            << "\n";
         out << "    },\n";
     }
     if (!report.fill_holes_applied) {

@@ -98,6 +98,13 @@ Repairs run in this order: `weld_duplicate_points`, then `remove_small_component
 
 Duplicate-point diagnosis (`diagnose_duplicate_points`) always runs on the mesh as loaded and is read-only: it counts exact-duplicate groups and redundant vertices, plus near-duplicate groups and the additional vertices an epsilon weld would merge, using a spatial hash grid in expected linear time. STL import already welds exact positions, so STL input normally diagnoses zero exact duplicates; PLY seams show up. Welding (`weld_duplicate_points`) is opt-in because PLY seams duplicate vertices intentionally for UV or normal splits. Clusters are transitive (chaining): a chain of within-epsilon steps merges into one cluster whose representative keeps the lowest-index vertex position, so a large epsilon can collapse a thin feature through a chain. Faces collapsed to a repeated corner are dropped. The default epsilon is 1e-4 mesh units (0.1 micrometres in millimetres).
 
+After welding, faces with the same three vertices are compared by facing (cyclic vertex order):
+
+- **Same facing**: a repeat. The first face stays, the rest are dropped and counted in `duplicate_faces_removed`. Without this, welding two coincident tetrahedra leaves 6 edges with four faces each, and `fix_non_manifold` then splits the result into 8 loose triangles.
+- **Opposite facing**: not a repeat. One face of each facing stays, counted in `opposite_face_pairs_kept`. Such a pair is the two sides of a thin sheet or the wall between two touching solids. Keeping one side would choose a facing arbitrarily, and deleting both would delete the sheet. The wall of two touching solids therefore still has non-manifold edges after welding, and `fix_non_manifold` separates it from both solids as loose triangles.
+
+This also drops repeats that were in the input before welding, so an STL (whose points are joined on load) and a PLY of the same surface give the same result. Without `--weld-duplicates` no face is dropped.
+
 The CLI validates its outputs before loading or repairing anything: the output and report paths must differ from the input path and from each other, and their parent directories must exist. The mesh and the report are written atomically — each to a temporary file in the same directory, renamed over the destination after a successful flush — so a failed run never leaves a truncated file. `add_triangle()` finds its edges through an `unordered_map` from undirected edge key to edge index (the same key `from_soup()` uses) instead of scanning all edges, and the full invariant check runs once at the end of `fill_small_holes()` rather than after every added triangle.
 
 Component removal drops scanner-noise specks:

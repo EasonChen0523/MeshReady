@@ -359,6 +359,20 @@ assert(seamWeldedReport.faces === 2, `seam welded faces ${seamWeldedReport.faces
 const seamFlags = addedFlags(seamWelded.ply);
 assert(seamFlags.length === 2 && seamFlags.every((flag) => flag === 0), "seam weld marked faces added");
 
+// Two tetrahedra at the same place weld to one closed tetrahedron, and the
+// non-manifold fix that follows has nothing to split.
+const coincident = repair(
+    new Uint8Array(readFileSync(path.join(root, "data/synthetic/coincident_tetrahedra.ply"))),
+    "coincident.ply", 0, false, true, true);
+assert(coincident.ok, coincident.error || "coincident tetrahedra repair failed");
+const coincidentReport = JSON.parse(coincident.reportJson);
+const coincidentWeld = coincidentReport.repairs.weld_duplicate_points;
+assert(coincidentWeld.duplicate_faces_removed === 4, JSON.stringify(coincidentWeld));
+assert(coincidentWeld.opposite_face_pairs_kept === 0, JSON.stringify(coincidentWeld));
+assert(coincidentReport.faces === 4 && coincidentReport.components === 1 && coincidentReport.closed_shell,
+    `coincident tetrahedra: ${coincidentReport.faces} faces, ${coincidentReport.components} components`);
+assert(addedFlags(coincident.ply).every((flag) => flag === 0), "coincident weld marked faces added");
+
 const triangle = repair(triangleStl(), "triangle.stl", 32);
 assert(triangle.ok, triangle.error || "triangle repair failed");
 const triangleReport = JSON.parse(triangle.reportJson);

@@ -46,7 +46,10 @@ void print_usage(std::ostream& out) {
            "                                   optional epsilon defaults to\n"
            "                                   0.0001; 0 merges exact duplicates\n"
            "                                   only. Faces collapsed by the\n"
-           "                                   weld are dropped. Off unless\n"
+           "                                   weld are dropped, and so are\n"
+           "                                   repeated faces (same vertices,\n"
+           "                                   same facing). Opposite-facing\n"
+           "                                   pairs are kept. Off unless\n"
            "                                   this flag is set, because PLY\n"
            "                                   seams duplicate vertices on\n"
            "                                   purpose (UV or normal splits)\n"
@@ -494,6 +497,10 @@ int run(int argc, char** argv) {
         std::cout << "weld_duplicate_points: applied\n";
         std::cout << "weld_vertices_merged: " << weld_report.vertices_merged << "\n";
         std::cout << "weld_faces_removed: " << weld_report.faces_removed << "\n";
+        std::cout << "weld_duplicate_faces_removed: " << weld_report.duplicate_faces_removed
+                  << "\n";
+        std::cout << "weld_opposite_face_pairs_kept: " << weld_report.opposite_face_pairs_kept
+                  << "\n";
     }
     if (!remove_small) {
         std::cout << "remove_small_components: off\n";

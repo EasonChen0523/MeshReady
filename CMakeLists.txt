@@ -317,6 +317,16 @@ meshready_cli_test(cli_weld_duplicates_exact_only
        --weld-duplicates 0
   LINES "weld_vertices_merged: 2" "vertices: 4")
 
+# Welding two coincident tetrahedra must leave one, with nothing for the
+# non-manifold fix to split.
+meshready_cli_test(cli_weld_coincident_tetrahedra
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/coincident_tetrahedra.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/coincident_welded.ply
+       --weld-duplicates --fix-non-manifold
+  LINES "weld_vertices_merged: 4" "weld_faces_removed: 0" "weld_duplicate_faces_removed: 4"
+        "weld_opposite_face_pairs_kept: 0" "non_manifold_edges_fixed: 0"
+        "vertices: 4" "faces: 4" "components: 1" "closed_shell: yes")
+
 meshready_cli_test(cli_help_weld_duplicates
   ARGS --help
   TEXT "--weld-duplicates")

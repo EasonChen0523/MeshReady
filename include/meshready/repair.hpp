@@ -14,8 +14,9 @@ struct SkippedBoundary {
 };
 
 // Result of one repair pass. Each pass fills only the counters it owns:
-// weld_duplicate_points fills vertices_merged, faces_removed and
-// weld_epsilon, fill_small_holes fills the hole counters,
+// weld_duplicate_points fills vertices_merged, faces_removed,
+// duplicate_faces_removed, opposite_face_pairs_kept and weld_epsilon,
+// fill_small_holes fills the hole counters,
 // remove_small_components fills components_removed and faces_removed, and
 // fix_non_manifold fills non_manifold_edges_fixed. The rest stay zero.
 struct RepairReport {
@@ -48,6 +49,11 @@ struct RepairReport {
     int faces_removed = 0;
     int non_manifold_edges_fixed = 0;
     int vertices_merged = 0;
+    // Repeated faces deleted after welding: same three vertices, same facing
+    // as an earlier face. Not part of faces_removed.
+    int duplicate_faces_removed = 0;
+    // Vertex triples left with one face in each facing after welding.
+    int opposite_face_pairs_kept = 0;
     double weld_epsilon = 0;
 };
 
@@ -93,10 +99,23 @@ DuplicatePointDiagnosis diagnose_duplicate_points(const HalfedgeMesh& mesh,
 // position of its lowest-index vertex exactly; other vertices move to it.
 // Faces whose corners collapse to a repeated vertex are dropped and counted
 // in faces_removed (and added to the skipped-degenerate tally). Vertices no
-// face uses are kept unless they merge into another vertex. Sets
-// vertices_merged, faces_removed and weld_epsilon. A mesh with nothing to
-// merge is left unchanged. Throws std::invalid_argument when epsilon is
-// negative or not finite.
+// face uses are kept unless they merge into another vertex. A mesh with
+// nothing to merge and no repeated face is left unchanged. Throws
+// std::invalid_argument when epsilon is negative or not finite.
+//
+// Repeated faces are dropped afterwards. Two faces repeat each other when
+// they use the same three vertices with the same facing (the same cyclic
+// order); the first one stays and the others count in
+// duplicate_faces_removed. Otherwise two coincident surfaces would leave
+// every edge non-manifold, and fix_non_manifold would tear them into loose
+// triangles. Repeats that the input already had are dropped too, so a file
+// gives the same result whether its points were joined on load (STL) or here.
+//
+// Two faces on the same vertices with opposite facing are not repeats, and
+// both stay (one of each, counted in opposite_face_pairs_kept). They are the
+// two sides of a thin sheet, or the wall between two touching solids. Keeping
+// one side would leave a sheet with an arbitrary facing, and deleting both
+// would delete the sheet, so this pass does not choose.
 //
 // Welding is opt-in because duplicated vertices are sometimes intentional:
 // a PLY seam keeps two vertices at one position for UV or normal splits,

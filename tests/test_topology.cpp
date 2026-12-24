@@ -624,6 +624,98 @@ void test_duplicate_points_degenerate_face_removed() {
     EXPECT_EQ(mesh.skipped_degenerate_face_count(), 1);
 }
 
+// Copies of the tetrahedron, each with its own vertices, moved by step * copy.
+TriangleSoup make_stacked_tetrahedra(int copies, double step, bool flip_last = false) {
+    const TriangleSoup tetra = make_tetrahedron();
+    TriangleSoup soup;
+    for (int copy = 0; copy < copies; ++copy) {
+        const int base = static_cast<int>(soup.vertices.size());
+        for (const Vec3& vertex : tetra.vertices) {
+            soup.vertices.push_back({vertex.x + step * copy, vertex.y, vertex.z});
+        }
+        for (const std::array<int, 3>& face : tetra.faces) {
+            // Start each copy at another corner: a rotation is the same face.
+            std::array<int, 3> corners = {base + face[static_cast<std::size_t>(copy % 3)],
+                                          base + face[static_cast<std::size_t>((copy + 1) % 3)],
+                                          base + face[static_cast<std::size_t>((copy + 2) % 3)]};
+            if (flip_last && copy == copies - 1) {
+                std::swap(corners[1], corners[2]);
+            }
+            soup.faces.push_back(corners);
+        }
+    }
+    return soup;
+}
+
+void test_weld_coincident_tetrahedra() {
+    // Exact copies, and copies within epsilon of each other.
+    for (const double step : {0.0, 0.25 * meshready::kDefaultDuplicateEpsilon}) {
+        for (const int copies : {2, 4}) {
+            HalfedgeMesh mesh =
+                HalfedgeMesh::from_soup(make_stacked_tetrahedra(copies, step), false);
+            const auto welded = meshready::weld_duplicate_points(mesh);
+            EXPECT_EQ(welded.vertices_merged, 4 * (copies - 1));
+            EXPECT_EQ(welded.faces_removed, 0);
+            EXPECT_EQ(welded.duplicate_faces_removed, 4 * (copies - 1));
+            EXPECT_EQ(welded.opposite_face_pairs_kept, 0);
+            EXPECT_STATS(mesh, 4, 4, 6, 0, 1, 0);
+            EXPECT(meshready::is_closed_shell(mesh.stats()));
+            // Repeated faces are not degenerate ones.
+            EXPECT_EQ(mesh.skipped_degenerate_face_count(), 0);
+            // The first copy survives, in its original order.
+            EXPECT(mesh.to_soup().faces == make_tetrahedron().faces);
+            // Nothing is left for the next pass to tear apart.
+            const auto fixed = meshready::fix_non_manifold(mesh);
+            EXPECT_EQ(fixed.non_manifold_edges_fixed, 0);
+            EXPECT_STATS(mesh, 4, 4, 6, 0, 1, 0);
+            EXPECT_EQ(meshready::weld_duplicate_points(mesh).duplicate_faces_removed, 0);
+        }
+    }
+}
+
+void test_weld_drops_repeats_already_present() {
+    // The points are already joined, as after loading an STL: nothing merges,
+    // and the repeated faces still go.
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_stacked_tetrahedra(2, 0), true);
+    EXPECT_STATS(mesh, 4, 8, 6, 0, 1, 6);
+    const auto welded = meshready::weld_duplicate_points(mesh, 0);
+    EXPECT_EQ(welded.vertices_merged, 0);
+    EXPECT_EQ(welded.duplicate_faces_removed, 4);
+    EXPECT_STATS(mesh, 4, 4, 6, 0, 1, 0);
+}
+
+void test_weld_keeps_opposite_faces() {
+    // A two-sided triangle keeps both sides.
+    TriangleSoup sheet;
+    sheet.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    sheet.faces = {{0, 1, 2}, {3, 5, 4}};
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(sheet, false);
+    auto welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.vertices_merged, 3);
+    EXPECT_EQ(welded.duplicate_faces_removed, 0);
+    EXPECT_EQ(welded.opposite_face_pairs_kept, 1);
+    EXPECT_STATS(mesh, 3, 2, 3, 0, 1, 0);
+
+    // Two copies one way and one the other way: one of each facing is left.
+    mesh = HalfedgeMesh::from_soup(make_stacked_tetrahedra(3, 0, true), false);
+    welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.duplicate_faces_removed, 4);
+    EXPECT_EQ(welded.opposite_face_pairs_kept, 4);
+    EXPECT_EQ(mesh.face_count(), 8);
+
+    // Two solids that touch along one whole face keep the wall between them.
+    TriangleSoup solids = make_tetrahedron();
+    solids.vertices.insert(solids.vertices.end(),
+                           {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, -1}});
+    solids.faces.insert(solids.faces.end(), {{4, 5, 6}, {4, 7, 5}, {5, 7, 6}, {6, 7, 4}});
+    mesh = HalfedgeMesh::from_soup(solids, false);
+    welded = meshready::weld_duplicate_points(mesh);
+    EXPECT_EQ(welded.vertices_merged, 3);
+    EXPECT_EQ(welded.duplicate_faces_removed, 0);
+    EXPECT_EQ(welded.opposite_face_pairs_kept, 1);
+    EXPECT_EQ(mesh.face_count(), 8);
+}
+
 void test_duplicate_points_chaining_and_empty() {
     // Transitive chaining: 0, 0.9e, 1.8e form one cluster at epsilon e
     // even though the ends are 1.8e apart. Unused vertices still count.
@@ -685,6 +777,8 @@ void test_duplicate_points_report_json() {
     EXPECT(text.find("\"epsilon\": 1e-04") != std::string::npos);
     EXPECT(text.find("\"weld_duplicate_points\": {") != std::string::npos);
     EXPECT(text.find("\"vertices_merged\": 2") != std::string::npos);
+    EXPECT(text.find("\"duplicate_faces_removed\": 0") != std::string::npos);
+    EXPECT(text.find("\"opposite_face_pairs_kept\": 0") != std::string::npos);
     // Existing fields keep their names and places.
     EXPECT(text.find("\"vertices\": 4") != std::string::npos);
     EXPECT(text.find("\"remove_small_components\": \"off\"") != std::string::npos);
@@ -731,6 +825,9 @@ int main() {
     test_duplicate_points_exact();
     test_duplicate_points_near();
     test_duplicate_points_degenerate_face_removed();
+    test_weld_coincident_tetrahedra();
+    test_weld_drops_repeats_already_present();
+    test_weld_keeps_opposite_faces();
     test_duplicate_points_chaining_and_empty();
     test_duplicate_points_report_json();
     if (g_failures != 0) {
