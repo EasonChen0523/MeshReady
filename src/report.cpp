@@ -154,6 +154,7 @@ std::string stats_report_json(const StatsReport& report) {
         out << "      \"faces_added\": " << fill.faces_added << ",\n";
         out << "      \"vertices_added\": " << fill.vertices_added << ",\n";
         out << "      \"rim_spike_faces_removed\": " << fill.rim_spike_faces_removed << ",\n";
+        out << "      \"outer_boundaries_kept\": " << fill.outer_boundaries_kept << ",\n";
         out << "      \"largest_boundary_preserved\": "
             << (fill.largest_boundary_preserved ? "true" : "false") << ",\n";
         out << "      \"skipped\": [";

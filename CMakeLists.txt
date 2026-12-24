@@ -115,6 +115,26 @@ meshready_cli_test(cli_fill_holes_closed
        --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fill_report.json
   LINES "holes_filled: 0")
 
+# Every separate piece keeps its outer boundary unless asked otherwise.
+meshready_cli_test(cli_fill_keeps_open_pieces
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/open_island.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/open_island_kept.ply
+       --fill-holes 128
+  LINES "holes_filled: 0" "outer_boundaries_kept: 2")
+
+meshready_cli_test(cli_fill_all_boundaries
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/open_island.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/open_island_closed.ply
+       --fill-holes 128 --fill-all-boundaries
+  LINES "holes_filled: 2" "outer_boundaries_kept: 0" "closed_shell: yes")
+
+meshready_cli_test(cli_fill_hole_longer_than_rim
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/ring_coarse_rim.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/ring_filled.ply
+       --fill-holes 128
+  LINES "holes_filled: 1" "faces_added: 30"
+        "skipped_boundary: 8 boundary is the outer boundary of an open surface")
+
 meshready_cli_test(cli_help_fill_holes
   ARGS --help
   TEXT "--fill-holes")
@@ -135,7 +155,7 @@ meshready_cli_test(cli_mark_added_demo
 # Rim spike removal deletes faces before filling adds any. The flags must
 # still mark exactly the added faces, and the run must not fail when more
 # faces were removed than added.
-foreach(fixture rim_spike three_rim_spikes open_island)
+foreach(fixture rim_spike three_rim_spikes open_island ring_coarse_rim)
   add_test(
     NAME cli_mark_added_${fixture}
     COMMAND ${CMAKE_COMMAND}
@@ -292,6 +312,7 @@ meshready_cli_negative(cli_duplicate_ascii duplicate_ascii cli_duplicate_ascii_o
 meshready_cli_negative(cli_duplicate_double duplicate_double cli_duplicate_double_out.ply)
 meshready_cli_negative(cli_output_missing_value output_missing_value cli_missing_value_out.stl)
 meshready_cli_negative(cli_fill_holes_negative fill_holes_negative cli_fill_negative_out.stl)
+meshready_cli_negative(cli_fill_all_needs_fill_holes fill_all_alone cli_fill_all_alone_out.stl)
 meshready_cli_negative(cli_fill_holes_non_numeric fill_holes_non_numeric cli_fill_non_numeric_out.stl)
 meshready_cli_negative(cli_nonexistent_input nonexistent_input cli_nonexistent_out.stl)
 meshready_cli_negative(cli_bad_output_extension bad_output_extension cli_bad_extension_out.obj)

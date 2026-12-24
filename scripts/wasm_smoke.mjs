@@ -17,17 +17,29 @@ function assert(condition, message) {
     }
 }
 
-function triangleStl() {
-    const bytes = new Uint8Array(84 + 50);
+function binaryStl(triangles) {
+    const bytes = new Uint8Array(84 + 50 * triangles.length);
     const view = new DataView(bytes.buffer);
-    view.setUint32(80, 1, true);
-    const coordinates = [0, 0, 0, 1, 0, 0, 0, 1, 0];
-    let offset = 84 + 12;
-    for (const value of coordinates) {
-        view.setFloat32(offset, value, true);
-        offset += 4;
-    }
+    view.setUint32(80, triangles.length, true);
+    triangles.forEach((corners, face) => {
+        corners.flat().forEach((value, index) => {
+            view.setFloat32(84 + 50 * face + 12 + 4 * index, value, true);
+        });
+    });
     return bytes;
+}
+
+function triangleStl() {
+    return binaryStl([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]]);
+}
+
+// Octahedron without one face: closed apart from a three-edge hole.
+function openOctahedronStl() {
+    const [px, nx, py, ny, pz, nz] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    return binaryStl([
+        [py, nx, pz], [nx, ny, pz], [ny, px, pz],
+        [py, px, nz], [nx, py, nz], [ny, nx, nz], [px, ny, nz],
+    ]);
 }
 
 function headerText(bytes) {
@@ -129,7 +141,7 @@ assert(flags.slice(57).every((flag) => flag === 1), "new faces were not marked a
 for (const [name, expectRemoved, expectAdded] of [
     ["rim_spike.ply", 1, 6],
     ["three_rim_spikes.ply", 3, 1],
-    ["open_island.ply", 0, 2],
+    ["open_island.ply", 0, 0],
 ]) {
     const input = new Uint8Array(readFileSync(path.join(root, "data/synthetic", name)));
     const spiked = repair(input, name, 10);
@@ -143,6 +155,22 @@ for (const [name, expectRemoved, expectAdded] of [
     const firstAdded = spikedFlags.length - added;
     assert(spikedFlags.every((flag, face) => flag === (face >= firstAdded ? 1 : 0)),
         `${name} flags do not match the ${added} added faces`);
+}
+
+// Each separate piece keeps its outer boundary. In the ring, the hole has
+// more edges (32) than the outer rim (8) and is still the one that is filled.
+for (const [name, expectFilled, expectAdded, expectKept] of [
+    ["open_island.ply", 0, 0, 2],
+    ["ring_coarse_rim.ply", 1, 30, 1],
+]) {
+    const input = new Uint8Array(readFileSync(path.join(root, "data/synthetic", name)));
+    const pieces = repair(input, name, 128);
+    assert(pieces.ok, `${name}: ${pieces.error}`);
+    const piecesFill = JSON.parse(pieces.reportJson).repairs.fill_small_holes;
+    assert(piecesFill.holes_filled === expectFilled, `${name} holes_filled ${piecesFill.holes_filled}`);
+    assert(piecesFill.faces_added === expectAdded, `${name} faces_added ${piecesFill.faces_added}`);
+    assert(piecesFill.outer_boundaries_kept === expectKept,
+        `${name} outer_boundaries_kept ${piecesFill.outer_boundaries_kept}`);
 }
 
 const untouched = repair(before, "before.ply", 0);
@@ -336,11 +364,17 @@ assert(triangle.ok, triangle.error || "triangle repair failed");
 const triangleReport = JSON.parse(triangle.reportJson);
 assert(triangleReport.input_format === "stl_binary", triangleReport.input_format);
 assert(triangleReport.vertices === 3, `triangle vertices ${triangleReport.vertices}`);
-assert(triangleReport.faces === 2, `triangle faces ${triangleReport.faces}`);
-assert(triangleReport.boundary_loops === 0, `triangle loops ${triangleReport.boundary_loops}`);
-assert(triangleReport.repairs.fill_small_holes.holes_filled === 1, "triangle hole was not filled");
-const triangleFlags = addedFlags(triangle.ply);
-assert(triangleFlags.length === 2 && triangleFlags[0] === 0 && triangleFlags[1] === 1, "triangle added flags");
+assert(triangleReport.faces === 1, `triangle faces ${triangleReport.faces}`);
+assert(triangleReport.boundary_loops === 1, `triangle loops ${triangleReport.boundary_loops}`);
+assert(triangleReport.repairs.fill_small_holes.holes_filled === 0, "an open triangle was capped");
+const octahedron = repair(openOctahedronStl(), "octahedron.stl", 32);
+assert(octahedron.ok, octahedron.error || "octahedron repair failed");
+const octahedronReport = JSON.parse(octahedron.reportJson);
+assert(octahedronReport.closed_shell === true, "octahedron was not closed");
+assert(octahedronReport.repairs.fill_small_holes.holes_filled === 1, "octahedron hole was not filled");
+const octahedronFlags = addedFlags(octahedron.ply);
+assert(octahedronFlags.length === 8 && octahedronFlags.every((flag, face) => flag === (face === 7 ? 1 : 0)),
+    "octahedron added flags");
 
 // Truncated inputs must be rejected, not repaired as a smaller mesh.
 const truncatedPly = repair(before.subarray(0, before.length - 10), "before.ply", 8);

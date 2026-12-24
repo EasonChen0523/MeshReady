@@ -25,7 +25,7 @@ void print_usage(std::ostream& out) {
            "  meshready <input> -o <output> [--weld-duplicates [epsilon]]\n"
            "            [--remove-small-components <min_faces>]\n"
            "            [--keep-largest] [--fix-non-manifold]\n"
-           "            [--fill-holes <max_boundary_edges>]\n"
+           "            [--fill-holes <max_boundary_edges>] [--fill-all-boundaries]\n"
            "            [--mark-added] [--report <report.json>] [--ascii]\n"
            "            [--double]\n"
            "  meshready -h\n"
@@ -81,15 +81,18 @@ void print_usage(std::ostream& out) {
            "                                   small holes of an intraoral scan. At\n"
            "                                   most 512; larger values are\n"
            "                                   rejected, and loops longer than 512\n"
-           "                                   edges are skipped. When the mesh has\n"
-           "                                   more than one boundary, the largest\n"
-           "                                   loop is kept, so an open surface is\n"
-           "                                   not forced shut. Loops that touch\n"
-           "                                   non-manifold vertices or edges are\n"
-           "                                   skipped. Keep the value below the\n"
-           "                                   outer boundary length. Rim faces\n"
+           "                                   edges are skipped. The outer boundary\n"
+           "                                   of every separate piece is kept, so\n"
+           "                                   an open surface is not forced shut.\n"
+           "                                   Loops that touch non-manifold\n"
+           "                                   vertices or edges are skipped.\n"
+           "                                   Rim faces\n"
            "                                   folded back over their neighbor are\n"
            "                                   removed from holes that get filled.\n"
+           "  --fill-all-boundaries            With --fill-holes, fill outer\n"
+           "                                   boundaries too, up to the same\n"
+           "                                   length. This caps open pieces. Off\n"
+           "                                   unless this flag is set.\n"
            "  --mark-added                     On PLY output, write a per-face uchar\n"
            "                                   property named added. 0 is a face that\n"
            "                                   was already in the input. 1 is a face\n"
@@ -253,6 +256,7 @@ int run(int argc, char** argv) {
     bool ascii = false;
     bool double_precision = false;
     bool fill_holes = false;
+    bool fill_all = false;
     bool mark_added = false;
     bool weld_duplicates = false;
     double weld_epsilon = meshready::kDefaultDuplicateEpsilon;
@@ -371,6 +375,13 @@ int run(int argc, char** argv) {
             saw_fill = true;
             continue;
         }
+        if (arg == "--fill-all-boundaries") {
+            if (fill_all) {
+                throw std::runtime_error("fill-all-boundaries given more than once");
+            }
+            fill_all = true;
+            continue;
+        }
         if (!arg.empty() && arg[0] == '-') {
             throw std::runtime_error("unknown option " + arg);
         }
@@ -386,6 +397,9 @@ int run(int argc, char** argv) {
     }
     if (saw_keep_largest && !saw_remove) {
         throw std::runtime_error("--keep-largest needs --remove-small-components");
+    }
+    if (fill_all && !saw_fill) {
+        throw std::runtime_error("--fill-all-boundaries needs --fill-holes");
     }
     // Validate every output before reading or repairing anything: a bad
     // output or report path must fail before any file is touched, and the
@@ -441,7 +455,7 @@ int run(int argc, char** argv) {
     }
     meshready::RepairReport fill_report;
     if (fill_holes) {
-        fill_report = meshready::fill_small_holes(mesh, max_boundary_edges);
+        fill_report = meshready::fill_small_holes(mesh, max_boundary_edges, fill_all);
     }
 
     const meshready::MeshStats stats = mesh.stats();
@@ -459,7 +473,7 @@ int run(int argc, char** argv) {
     std::cout << "boundary_edges: " << stats.boundary_edges << "\n";
     // Closed shell = faces, no boundary loops, no non-manifold edges. An
     // open intraoral scan normally prints "no" here; that is expected,
-    // not a defect, because the largest true boundary is preserved.
+    // not a defect, because outer boundaries are preserved.
     std::cout << "closed_shell: " << (meshready::is_closed_shell(stats) ? "yes" : "no") << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
     std::cout << "duplicate_points_epsilon: " << format_epsilon(diagnosis.epsilon) << "\n";
@@ -499,6 +513,7 @@ int run(int argc, char** argv) {
         std::cout << "faces_added: " << fill_report.faces_added << "\n";
         std::cout << "vertices_added: " << fill_report.vertices_added << "\n";
         std::cout << "rim_spike_faces_removed: " << fill_report.rim_spike_faces_removed << "\n";
+        std::cout << "outer_boundaries_kept: " << fill_report.outer_boundaries_kept << "\n";
         std::cout << "largest_boundary_preserved: "
                   << (fill_report.largest_boundary_preserved ? "yes" : "no") << "\n";
         for (const meshready::SkippedBoundary& skipped : fill_report.skipped) {

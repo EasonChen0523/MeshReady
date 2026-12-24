@@ -22,14 +22,14 @@ Output is written atomically: the mesh and the report are each written to a temp
 Some inputs, including intraoral scans, are open surfaces. Hole filling is intentionally conservative:
 
 - only loops of at most `--fill-holes` edges are filled
-- when the mesh has more than one boundary, the largest loop is kept (most edges, then the longer perimeter)
-- a single loop within the threshold is filled, which closes a small hole in an otherwise closed surface
+- each separate piece (faces joined by shared edges) keeps its outer boundary, whatever its edge count
+- a piece that is closed apart from its holes has no outer boundary, so all of its holes can be filled. A piece counts as closed when its largest opening is at most a quarter of the area of the rest of the piece
+- `--fill-all-boundaries` turns this off and fills outer boundaries too, up to the same edge limit
 - loops that touch non-manifold vertices or edges are skipped
-- the mesh is not forced watertight just because an outer boundary is the longest loop
 
-The report field `largest_boundary_preserved` means the largest loop is still present in the mesh after repair, not necessarily that it was deliberately preserved: it is also true when the largest loop was skipped for exceeding the `--fill-holes` threshold, and false when there were no boundary loops (or when the largest loop itself was filled).
+The report field `outer_boundaries_kept` counts the loops left open as outer boundaries. `largest_boundary_preserved` means the largest loop is still present in the mesh after repair, not necessarily that it was deliberately preserved: it is also true when the largest loop was skipped for exceeding the `--fill-holes` threshold, and false when there were no boundary loops (or when the largest loop itself was filled).
 
-`docs/hole-filling.md` describes the triangulation. A useful threshold for the small holes of an intraoral scan is 128 boundary edges (the viewer default); in one intraoral scan tested, interior holes were 14 to 81 edges long, so 32 skipped most of them. Keep it below the outer boundary length of an open surface so a later run does not close that boundary. The maximum accepted value is 512 boundary edges; a lone loop that is the outer boundary of an already triangulated surface is skipped rather than filled.
+`docs/hole-filling.md` describes the triangulation. A useful threshold for the small holes of an intraoral scan is 128 boundary edges (the viewer default); in one intraoral scan tested, interior holes were 14 to 81 edges long, so 32 skipped most of them. The maximum accepted value is 512 boundary edges.
 
 ## Design
 

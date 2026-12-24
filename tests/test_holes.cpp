@@ -28,6 +28,8 @@ using meshready::RepairReport;
 using meshready::TriangleSoup;
 using meshready::Vec3;
 
+constexpr const char* kOuter = "boundary is the outer boundary of an open surface";
+
 void expect_loops(const HalfedgeMesh& mesh, std::vector<int> expected) {
     std::vector<int> got = mesh.boundary_loop_lengths();
     std::sort(got.begin(), got.end());
@@ -237,7 +239,7 @@ void test_grid_keeps_the_outer_boundary() {
     EXPECT_EQ(report.faces_added, 2);
     EXPECT_EQ(report.vertices_added, 0);
     EXPECT(report.largest_boundary_preserved);
-    EXPECT(reason_is(report, 20, "largest boundary preserved"));
+    EXPECT(reason_is(report, 20, kOuter));
     EXPECT_EQ(report.holes_filled + report.holes_skipped, report.boundary_loops_found);
     expect_loops(mesh, {20});
     EXPECT_EQ(mesh.face_count(), faces_before + 2);
@@ -270,7 +272,7 @@ void test_oversized_interior_hole_stays_open() {
     EXPECT_EQ(report.vertices_added, 0);
     EXPECT_EQ(report.holes_skipped, 2);
     EXPECT(report.largest_boundary_preserved);
-    EXPECT(reason_is(report, 24, "largest boundary preserved"));
+    EXPECT(reason_is(report, 24, kOuter));
     EXPECT(reason_is(report, 8, "exceeds max_boundary_edges"));
     expect_loops(mesh, {8, 24});
     EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
@@ -278,10 +280,15 @@ void test_oversized_interior_hole_stays_open() {
     expect_idempotent(mesh, 4);
 }
 
+// A lone triangle is an open piece: kept as it is, and capped only on request.
 void test_orientation_of_a_single_triangle_cap() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_single_triangle(), false);
     const TriangleSoup before = mesh.to_soup();
-    const RepairReport report = meshready::fill_small_holes(mesh, 3);
+    const RepairReport kept = meshready::fill_small_holes(mesh, 3);
+    EXPECT_EQ(kept.holes_filled, 0);
+    EXPECT(reason_is(kept, 3, kOuter));
+    EXPECT(mesh.to_soup().faces == before.faces);
+    const RepairReport report = meshready::fill_small_holes(mesh, 3, true);
     EXPECT_EQ(report.holes_filled, 1);
     EXPECT_EQ(report.faces_added, 1);
     EXPECT_EQ(report.vertices_added, 0);
@@ -332,7 +339,8 @@ void test_nonmanifold_loops_are_skipped() {
     EXPECT(vertexed.to_soup().faces == vertex_touch.faces);
 }
 
-void test_perimeter_tie_break() {
+// Two open triangles of different size: neither is the hole of the other.
+void test_two_open_triangles_are_kept() {
     TriangleSoup soup;
     soup.vertices = {
         {0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0},
@@ -341,25 +349,10 @@ void test_perimeter_tie_break() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     expect_loops(mesh, {3, 3});
     const RepairReport report = meshready::fill_small_holes(mesh, 10);
-    EXPECT_EQ(report.holes_filled, 1);
-    EXPECT_EQ(report.faces_added, 1);
-    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.outer_boundaries_kept, 2);
     EXPECT(report.largest_boundary_preserved);
-    EXPECT(reason_is(report, 3, "largest boundary preserved"));
-    EXPECT_EQ(mesh.boundary_loop_count(), 1);
-    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
-    expect_consistent_orientation(mesh.to_soup());
-
-    int large_faces = 0;
-    int small_faces = 0;
-    for (const std::array<int, 3>& face : mesh.to_soup().faces) {
-        const bool large = face[0] <= 2 && face[1] <= 2 && face[2] <= 2;
-        const bool small = face[0] >= 3 && face[1] >= 3 && face[2] >= 3;
-        large_faces += large ? 1 : 0;
-        small_faces += small ? 1 : 0;
-    }
-    EXPECT_EQ(large_faces, 1);
-    EXPECT_EQ(small_faces, 2);
+    EXPECT(mesh.to_soup().faces == soup.faces);
 }
 
 void test_collinear_hole_is_skipped() {
@@ -395,7 +388,7 @@ void test_single_outer_boundary_is_not_filled() {
     EXPECT_EQ(report.holes_filled, 0);
     EXPECT_EQ(report.faces_added, 0);
     EXPECT_EQ(report.holes_skipped, 1);
-    EXPECT(reason_is(report, 20, "boundary is the outer boundary of an open surface"));
+    EXPECT(reason_is(report, 20, kOuter));
     EXPECT_EQ(mesh.face_count(), faces_before);
     EXPECT(mesh.to_soup().faces == soup.faces);
     expect_loops(mesh, {20});
@@ -410,7 +403,7 @@ void test_loop_too_long_to_triangulate_is_skipped() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     expect_loops(mesh, {600});
     const int faces_before = mesh.face_count();
-    const RepairReport report = meshready::fill_small_holes(mesh, 1000);
+    const RepairReport report = meshready::fill_small_holes(mesh, 1000, true);
     EXPECT_EQ(report.boundary_loops_found, 1);
     EXPECT_EQ(report.holes_filled, 0);
     EXPECT_EQ(report.faces_added, 0);
@@ -696,7 +689,7 @@ void test_hole_with_rim_spike_fills() {
     EXPECT_EQ(report.rim_spike_faces_removed, 1);
     EXPECT_EQ(report.holes_filled, 1);
     EXPECT_EQ(report.faces_added, 6);
-    EXPECT(reason_is(report, 24, "largest boundary preserved"));
+    EXPECT(reason_is(report, 24, kOuter));
     expect_loops(mesh, {24});
     // The spike face and its tip are gone; the grid's centre vertex, unused
     // before the repair, is kept.
@@ -842,7 +835,10 @@ void test_healthy_rim_faces_are_kept() {
         EXPECT_EQ(mesh.component_count(), 2);
         const RepairReport report = meshready::fill_small_holes(mesh, 16);
         EXPECT_EQ(report.rim_spike_faces_removed, 0);
-        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+        // Not capped either: the island is an open piece of its own.
+        EXPECT_EQ(report.holes_filled, 0);
+        EXPECT_EQ(report.outer_boundaries_kept, 2);
+        EXPECT(mesh.to_soup().faces == soup.faces);
         EXPECT_EQ(mesh.component_count(), 2);
     }
 
@@ -914,7 +910,8 @@ void test_folded_component_is_never_used_up() {
     append_soup(soup, book, 20);
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     expect_loops(mesh, {4, 24});
-    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    // Filling everything looks for spikes on the book as well.
+    const RepairReport report = meshready::fill_small_holes(mesh, 16, true);
     EXPECT_EQ(report.rim_spike_faces_removed, 0);
     EXPECT(keeps_all_faces(soup, mesh.to_soup()));
     EXPECT_EQ(mesh.component_count(), 2);
@@ -1019,6 +1016,251 @@ void test_failed_insertion_restores_spikes() {
     }
 }
 
+// Flat ring between a coarse 8-edge rim of radius 10 and a 32-edge hole whose
+// radius alternates between the two values.
+TriangleSoup make_ring(double hole_radius, double other_hole_radius) {
+    constexpr double kTurn = 6.28318530717958647692;
+    TriangleSoup soup;
+    for (int i = 0; i < 8; ++i) {
+        soup.vertices.push_back(Vec3{10 * std::cos(kTurn * i / 8), 10 * std::sin(kTurn * i / 8), 0});
+    }
+    for (int i = 0; i < 32; ++i) {
+        const double radius = i % 2 == 0 ? hole_radius : other_hole_radius;
+        soup.vertices.push_back(
+            Vec3{radius * std::cos(kTurn * i / 32), radius * std::sin(kTurn * i / 32), 0});
+    }
+    for (int i = 0; i < 32; ++i) {
+        const int rim = ((i + 2) / 4) % 8;
+        soup.faces.push_back({rim, 8 + (i + 1) % 32, 8 + i});
+        if (((i + 3) / 4) % 8 != rim) {
+            soup.faces.push_back({rim, (rim + 1) % 8, 8 + (i + 1) % 32});
+        }
+    }
+    return soup;
+}
+
+// The hole has four times the edges of the rim, and in the second mesh also
+// the longer perimeter. It is still the hole.
+void test_hole_with_more_edges_than_the_rim() {
+    for (const double other : {4.0, 6.5}) {
+        const TriangleSoup soup = make_ring(4.0, other);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        expect_loops(mesh, {8, 32});
+        EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+        double rim = 0;
+        double hole = 0;
+        for (const HalfedgeMesh::BoundaryLoop& loop : mesh.boundary_loops()) {
+            (loop.vertices.size() == 8 ? rim : hole) = loop.perimeter;
+        }
+        EXPECT_EQ(hole > rim, other > 4.0);
+        const RepairReport report = meshready::fill_small_holes(mesh, 64);
+        EXPECT_EQ(report.holes_filled, 1);
+        EXPECT_EQ(report.faces_added, 30);
+        EXPECT_EQ(report.outer_boundaries_kept, 1);
+        EXPECT(reason_is(report, 8, kOuter));
+        expect_loops(mesh, {8});
+        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+        expect_consistent_orientation(mesh.to_soup());
+        expect_idempotent(mesh, 64);
+    }
+}
+
+// Unit sphere from the angle `open_degrees` around the north pole down to the
+// south pole, 24 segments around. 0 gives a closed sphere. Cells in `skips`
+// (segment, band) are left out.
+TriangleSoup make_sphere(double open_degrees, const std::vector<CellSkip>& skips = {}) {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr int kSegments = 24;
+    constexpr int kBands = 12;
+    TriangleSoup soup;
+    const double start = open_degrees * kPi / 180;
+    const bool closed = open_degrees <= 0;
+    for (int band = 0; band < kBands; ++band) {
+        const double angle = closed ? kPi * (band + 1) / (kBands + 1)
+                                    : start + (kPi - start) * band / kBands;
+        for (int i = 0; i < kSegments; ++i) {
+            const double around = 2 * kPi * i / kSegments;
+            soup.vertices.push_back(Vec3{std::sin(angle) * std::cos(around),
+                                         std::sin(angle) * std::sin(around), std::cos(angle)});
+        }
+    }
+    const int south = static_cast<int>(soup.vertices.size());
+    soup.vertices.push_back(Vec3{0, 0, -1});
+    const auto index_of = [](int i, int band) { return band * kSegments + i % kSegments; };
+    for (int band = 0; band + 1 < kBands; ++band) {
+        for (int i = 0; i < kSegments; ++i) {
+            if (std::any_of(skips.begin(), skips.end(), [&](const CellSkip& skip) {
+                    return skip.i == i && skip.j == band;
+                })) {
+                continue;
+            }
+            soup.faces.push_back({index_of(i, band), index_of(i, band + 1), index_of(i + 1, band + 1)});
+            soup.faces.push_back({index_of(i, band), index_of(i + 1, band + 1), index_of(i + 1, band)});
+        }
+    }
+    for (int i = 0; i < kSegments; ++i) {
+        soup.faces.push_back({index_of(i, kBands - 1), south, index_of(i + 1, kBands - 1)});
+    }
+    if (closed) {
+        soup.vertices.push_back(Vec3{0, 0, 1});
+        for (int i = 0; i < kSegments; ++i) {
+            soup.faces.push_back({south + 1, index_of(i, 0), index_of(i + 1, 0)});
+        }
+    }
+    return soup;
+}
+
+// One loop per piece: a hole when the piece is otherwise closed, an outer
+// boundary when the opening is large. The limit for a sphere is 60 degrees.
+void test_lone_loop_is_judged_by_its_opening() {
+    struct Case {
+        double degrees;
+        bool filled;
+    };
+    for (const Case& item : {Case{10, true}, Case{45, true}, Case{58, true}, Case{62, false},
+                             Case{90, false}, Case{150, false}}) {
+        const TriangleSoup soup = make_sphere(item.degrees);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        expect_loops(mesh, {24});
+        const RepairReport report = meshready::fill_small_holes(mesh, 64);
+        EXPECT_EQ(report.holes_filled, item.filled ? 1 : 0);
+        EXPECT_EQ(report.outer_boundaries_kept, item.filled ? 0 : 1);
+        EXPECT_EQ(mesh.boundary_loop_count(), item.filled ? 0 : 1);
+        expect_consistent_orientation(mesh.to_soup());
+        expect_idempotent(mesh, 64);
+    }
+
+    // Tall tube wall with a slit down its side. The boundary runs around both
+    // ends in opposite directions, so its enclosed vector area nearly cancels;
+    // the piece is wide open all the same.
+    TriangleSoup curled = make_grid(23, 12, {});
+    for (Vec3& vertex : curled.vertices) {
+        const double angle = vertex.x * 6.28318530717958647692 / 24;
+        vertex = Vec3{4 * std::cos(angle), 4 * std::sin(angle), vertex.y};
+    }
+    HalfedgeMesh tube = HalfedgeMesh::from_soup(curled, false);
+    expect_loops(tube, {70});
+    const RepairReport report = meshready::fill_small_holes(tube, 128);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT(reason_is(report, 70, kOuter));
+}
+
+// All holes of a closed piece are holes, the largest included.
+void test_closed_piece_with_several_holes_closes() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(
+        make_sphere(0, {{2, 5, 2}, {3, 5, 2}, {10, 4, 2}, {18, 7, 2}}), false);
+    expect_loops(mesh, {4, 4, 6});
+    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    EXPECT_EQ(report.holes_filled, 3);
+    EXPECT_EQ(report.outer_boundaries_kept, 0);
+    EXPECT(!report.largest_boundary_preserved);
+    EXPECT_EQ(mesh.boundary_edge_count(), 0);
+    expect_consistent_orientation(mesh.to_soup());
+}
+
+// The only hole of a closed piece is cleaned and filled like any other.
+void test_lone_hole_with_spike_closes() {
+    TriangleSoup soup = make_sphere(0, {{0, 5, 2}, {1, 5, 2}, {0, 6, 2}, {1, 6, 2}});
+    // Folded outward over the cell above the hole, on the edge (0,5)-(1,5).
+    const Vec3 a = soup.vertices[5 * 24];
+    const Vec3 b = soup.vertices[5 * 24 + 1];
+    soup.vertices.push_back(Vec3{0.53 * (a.x + b.x), 0.53 * (a.y + b.y), 0.53 * (a.z + b.z) + 0.12});
+    soup.faces.push_back({5 * 24 + 1, 5 * 24, static_cast<int>(soup.vertices.size()) - 1});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {9});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    EXPECT_EQ(report.boundary_loops_found, 1);
+    EXPECT_EQ(report.rim_spike_faces_removed, 1);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 6);
+    EXPECT(meshready::is_closed_shell(mesh.stats()));
+    expect_consistent_orientation(mesh.to_soup());
+}
+
+// A fin on one rim edge makes that edge non-manifold. The boundary walk cannot
+// pass it, so the rim is no loop at all. The hole must not take its place.
+void test_broken_outer_boundary() {
+    const auto with_fin = [](TriangleSoup soup) {
+        const int fin = static_cast<int>(soup.vertices.size());
+        soup.vertices.push_back(Vec3{2.5, -0.5, 0.5});
+        soup.vertices.push_back(Vec3{2.5, -0.5, -0.5});
+        soup.faces.push_back({3, 2, fin});
+        soup.faces.push_back({3, 2, fin + 1});
+        return soup;
+    };
+    const TriangleSoup small = with_fin(make_grid(8, 8, {{4, 4, 2}}));
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(small, false);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 1);
+    const int rim_edges = mesh.boundary_edge_count() - 4;
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 2);
+    EXPECT_EQ(mesh.boundary_edge_count(), rim_edges);
+    EXPECT(keeps_all_faces(small, mesh.to_soup()));
+    expect_idempotent(mesh, 128);
+
+    // An opening that could itself be the outer boundary is left alone.
+    std::vector<CellSkip> skips;
+    for (int j = 1; j < 7; ++j) {
+        for (int i = 1; i < 7; ++i) {
+            skips.push_back({i, j, 2});
+        }
+    }
+    const TriangleSoup large = with_fin(make_grid(8, 8, skips));
+    HalfedgeMesh frame = HalfedgeMesh::from_soup(large, false);
+    const RepairReport kept = meshready::fill_small_holes(frame, 128);
+    EXPECT_EQ(kept.holes_filled, 0);
+    EXPECT(reason_is(kept, 24, "large opening beside a broken outer boundary"));
+    EXPECT(frame.to_soup().faces == large.faces);
+}
+
+// Every open piece keeps its own outer boundary, whatever its size and place
+// in the file, and every hole in every piece is filled in the same run.
+void test_multiple_open_pieces() {
+    for (const bool reversed : {false, true}) {
+        const std::vector<TriangleSoup> pieces = {
+            make_grid(8, 8, {{3, 3, 2}}),               // rim 32, hole 4
+            make_grid(3, 3, {{1, 1, 0}}),               // rim 12, hole 3
+            make_grid(2, 1, {}),                        // rim 6
+            make_sphere(0, {{2, 5, 2}, {3, 5, 2}}),     // closed, hole 6
+        };
+        TriangleSoup soup;
+        for (std::size_t index = 0; index < pieces.size(); ++index) {
+            append_soup(soup, pieces[reversed ? pieces.size() - 1 - index : index],
+                        20.0 * static_cast<double>(index));
+        }
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        expect_loops(mesh, {3, 4, 6, 6, 12, 32});
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(report.holes_filled, 3);
+        EXPECT_EQ(report.faces_added, 1 + 2 + 4);
+        EXPECT_EQ(report.holes_skipped, 3);
+        EXPECT_EQ(report.outer_boundaries_kept, 3);
+        expect_loops(mesh, {6, 12, 32});
+        EXPECT_EQ(mesh.component_count(), 4);
+        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+        expect_consistent_orientation(mesh.to_soup());
+        expect_idempotent(mesh, 128);
+    }
+}
+
+// fill_outer_boundaries closes the open pieces too, within the edge limit.
+void test_fill_outer_boundaries_option() {
+    TriangleSoup soup = make_grid(6, 6, {{2, 2, 0}});
+    append_soup(soup, make_grid(1, 1, {}), 20);
+    HalfedgeMesh limited = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport some = meshready::fill_small_holes(limited, 16, true);
+    EXPECT_EQ(some.holes_filled, 2);
+    EXPECT_EQ(some.outer_boundaries_kept, 0);
+    EXPECT(reason_is(some, 24, "exceeds max_boundary_edges"));
+    HalfedgeMesh all = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport every = meshready::fill_small_holes(all, 32, true);
+    EXPECT_EQ(every.holes_filled, 3);
+    EXPECT(meshready::is_closed_shell(all.stats()));
+    expect_consistent_orientation(all.to_soup());
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -1026,7 +1268,7 @@ int main() {
     test_oversized_interior_hole_stays_open();
     test_orientation_of_a_single_triangle_cap();
     test_nonmanifold_loops_are_skipped();
-    test_perimeter_tie_break();
+    test_two_open_triangles_are_kept();
     test_collinear_hole_is_skipped();
     test_single_outer_boundary_is_not_filled();
     test_loop_too_long_to_triangulate_is_skipped();
@@ -1046,6 +1288,13 @@ int main() {
     test_folded_component_is_never_used_up();
     test_skipped_hole_keeps_its_spikes();
     test_failed_insertion_restores_spikes();
+    test_hole_with_more_edges_than_the_rim();
+    test_lone_loop_is_judged_by_its_opening();
+    test_closed_piece_with_several_holes_closes();
+    test_lone_hole_with_spike_closes();
+    test_broken_outer_boundary();
+    test_multiple_open_pieces();
+    test_fill_outer_boundaries_option();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

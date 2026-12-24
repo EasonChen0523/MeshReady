@@ -728,27 +728,216 @@ std::vector<std::vector<int>> component_faces(const HalfedgeMesh& mesh) {
     return components;
 }
 
-// A fan diagonal of a genuine hole is a new edge: it joins two boundary
-// vertices across empty space, so it cannot already exist in the mesh. When
-// a lone loop's fan diagonal is already a mesh edge, the loop encloses
-// triangles that are already there, so it is the outer boundary of an open
-// surface rather than a hole. Only the diagonals are checked: the loop's own
-// boundary edges exist by definition.
-bool loop_reuses_existing_edge(const PreparedLoop& loop,
-                               const std::unordered_set<std::uint64_t>& mesh_edges) {
-    const int count = static_cast<int>(loop.ids.size());
-    for (int index = 2; index + 1 < count; ++index) {
-        const int first = loop.ids[0];
-        const int second = loop.ids[static_cast<std::size_t>(index)];
-        const int low = std::min(first, second);
-        const int high = std::max(first, second);
-        const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
-                                  static_cast<std::uint32_t>(high);
-        if (mesh_edges.find(key) != mesh_edges.end()) {
-            return true;
+// --- Holes and outer boundaries ---------------------------------------------
+
+// Reasons for leaving a loop open because of where it sits in its component.
+constexpr const char* kOuterBoundaryReason = "boundary is the outer boundary of an open surface";
+constexpr const char* kUncertainOpeningReason = "large opening beside a broken outer boundary";
+
+// The largest boundary of a component is its outer boundary when closing it
+// would take more than a quarter of the area of everything else, and a hole
+// otherwise. For a sphere with one round opening the limit is a cap of 60
+// degrees around its axis. A flat piece is at 1, a hemisphere at 0.5, and a
+// cube without one side at 0.2.
+constexpr double kMaxHoleAreaRatio = 0.25;
+
+// Boundary edges of one component that hang together through shared vertices.
+// Non-manifold edges join a group too: they interrupt the boundary walk, so a
+// broken outer boundary gives no loop at all, but it is still one group here.
+struct BoundaryGroup {
+    int component = -1;
+    std::vector<std::pair<int, int>> edges;  // edges with exactly one face
+    bool broken = false;                     // contains a non-manifold edge
+    double extent = 0;                       // diagonal of the bounding box
+    double perimeter = 0;
+    double area = 0;  // cone from the centroid of the edges
+};
+
+double triangle_area(const DVec3& a, const DVec3& b, const DVec3& c) {
+    return 0.5 * length(cross(sub(b, a), sub(c, a)));
+}
+
+// Extent, perimeter and opening area. A cone from the centroid measures the
+// opening better than the enclosed vector area, which cancels out on a
+// boundary that curls around the piece and would make it look closed.
+void measure_boundary_group(BoundaryGroup& group, const std::vector<Vec3>& positions) {
+    const auto at = [&positions](int vertex) {
+        return to_dvec(positions[static_cast<std::size_t>(vertex)]);
+    };
+    DVec3 low = at(group.edges.front().first);
+    DVec3 high = low;
+    DVec3 weighted;
+    for (const std::pair<int, int>& edge : group.edges) {
+        const DVec3 a = at(edge.first);
+        const DVec3 b = at(edge.second);
+        for (const DVec3& point : {a, b}) {
+            low = DVec3{std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+            high = DVec3{std::max(high.x, point.x), std::max(high.y, point.y),
+                         std::max(high.z, point.z)};
+        }
+        const double size = length(sub(b, a));
+        group.perimeter += size;
+        weighted.x += size * 0.5 * (a.x + b.x);
+        weighted.y += size * 0.5 * (a.y + b.y);
+        weighted.z += size * 0.5 * (a.z + b.z);
+    }
+    group.extent = length(sub(high, low));
+    if (group.perimeter > 0) {
+        const DVec3 center{weighted.x / group.perimeter, weighted.y / group.perimeter,
+                           weighted.z / group.perimeter};
+        for (const std::pair<int, int>& edge : group.edges) {
+            group.area += triangle_area(center, at(edge.first), at(edge.second));
         }
     }
-    return false;
+}
+
+bool group_is_larger(const BoundaryGroup& left, const BoundaryGroup& right) {
+    if (left.extent != right.extent) {
+        return left.extent > right.extent;
+    }
+    return left.perimeter > right.perimeter;
+}
+
+// For each loop, the reason to keep it open as (possibly) the outer boundary
+// of its component, or null when it is a hole.
+std::vector<const char*> find_outer_boundaries(const HalfedgeMesh& mesh, const TriangleSoup& soup,
+                                               const std::vector<HalfedgeMesh::BoundaryLoop>& loops) {
+    const std::vector<std::vector<int>> components = component_faces(mesh);
+    std::vector<int> face_component(soup.faces.size(), -1);
+    std::vector<double> surface(components.size(), 0);
+    for (std::size_t component = 0; component < components.size(); ++component) {
+        for (const int face : components[component]) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            face_component[static_cast<std::size_t>(face)] = static_cast<int>(component);
+            surface[component] +=
+                triangle_area(to_dvec(soup.vertices[static_cast<std::size_t>(corners[0])]),
+                              to_dvec(soup.vertices[static_cast<std::size_t>(corners[1])]),
+                              to_dvec(soup.vertices[static_cast<std::size_t>(corners[2])]));
+        }
+    }
+
+    // Edges in face order, so nothing below depends on hash order.
+    struct EdgeUse {
+        int from = -1;
+        int to = -1;
+        int component = -1;
+        int faces = 0;
+        bool non_manifold = false;
+    };
+    std::vector<EdgeUse> edges;
+    std::unordered_map<std::uint64_t, std::size_t> edge_index;
+    edge_index.reserve(soup.faces.size() * 2);
+    for (std::size_t face = 0; face < soup.faces.size(); ++face) {
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int from = soup.faces[face][corner];
+            const int to = soup.faces[face][(corner + 1) % 3];
+            const auto found = edge_index.emplace(undirected_edge_key(from, to), edges.size());
+            if (found.second) {
+                edges.push_back(EdgeUse{from, to, face_component[face], 1, false});
+                continue;
+            }
+            EdgeUse& edge = edges[found.first->second];
+            ++edge.faces;
+            // A third face, or a second one running the same way.
+            edge.non_manifold = edge.non_manifold || edge.faces > 2 || edge.from == from;
+        }
+    }
+
+    // Join the edges of a component that meet at a vertex. Two components can
+    // touch at a vertex and must stay apart, so the component is in the key.
+    std::vector<std::size_t> parent(edges.size());
+    for (std::size_t index = 0; index < parent.size(); ++index) {
+        parent[index] = index;
+    }
+    const auto find_root = [&parent](std::size_t index) {
+        while (parent[index] != index) {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        return index;
+    };
+    std::unordered_map<std::uint64_t, std::size_t> edge_at_vertex;
+    const auto vertex_key = [](int component, int vertex) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(component)) << 32) |
+               static_cast<std::uint32_t>(vertex);
+    };
+    for (std::size_t index = 0; index < edges.size(); ++index) {
+        const EdgeUse& edge = edges[index];
+        if (edge.faces == 2 && !edge.non_manifold) {
+            continue;
+        }
+        for (const int vertex : {edge.from, edge.to}) {
+            const auto found = edge_at_vertex.emplace(vertex_key(edge.component, vertex), index);
+            if (!found.second) {
+                parent[find_root(index)] = find_root(found.first->second);
+            }
+        }
+    }
+    std::vector<BoundaryGroup> groups;
+    std::unordered_map<std::size_t, std::size_t> group_of_root;
+    for (std::size_t index = 0; index < edges.size(); ++index) {
+        const EdgeUse& edge = edges[index];
+        if (edge.faces == 2 && !edge.non_manifold) {
+            continue;
+        }
+        const auto found = group_of_root.emplace(find_root(index), groups.size());
+        if (found.second) {
+            groups.emplace_back();
+            groups.back().component = edge.component;
+        }
+        BoundaryGroup& group = groups[found.first->second];
+        if (edge.non_manifold) {
+            group.broken = true;
+        } else {
+            group.edges.emplace_back(edge.from, edge.to);
+        }
+    }
+
+    // The largest group of each component, by size in space. The number of
+    // edges says nothing: a finely sampled hole can have more edges than the
+    // boundary around it. In a flat piece the boundary around everything
+    // always has the largest extent, however jagged a hole is.
+    std::vector<int> largest(components.size(), -1);
+    std::vector<double> openings(components.size(), 0);
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        BoundaryGroup& group = groups[index];
+        if (group.edges.empty()) {
+            continue;
+        }
+        measure_boundary_group(group, soup.vertices);
+        const auto component = static_cast<std::size_t>(group.component);
+        openings[component] += group.area;
+        if (largest[component] < 0 ||
+            group_is_larger(group, groups[static_cast<std::size_t>(largest[component])])) {
+            largest[component] = static_cast<int>(index);
+        }
+    }
+
+    std::vector<const char*> result(loops.size(), nullptr);
+    for (std::size_t index = 0; index < loops.size(); ++index) {
+        const std::vector<int>& vertices = loops[index].vertices;
+        if (loops[index].nonmanifold_edge || loops[index].nonmanifold_vertex || vertices.size() < 2) {
+            continue;  // Skipped anyway.
+        }
+        const std::size_t edge = edge_index.at(undirected_edge_key(vertices[0], vertices[1]));
+        const std::size_t group_index = group_of_root.at(find_root(edge));
+        const BoundaryGroup& group = groups[group_index];
+        const auto component = static_cast<std::size_t>(group.component);
+        const auto outer = static_cast<std::size_t>(largest[component]);
+        const bool is_largest = outer == group_index;
+        if (!is_largest && !groups[outer].broken) {
+            continue;  // A hole: a larger boundary surrounds the piece.
+        }
+        // Everything else: the surface, and the other openings closed. That
+        // sum hardly changes when those holes are filled, so another run
+        // comes to the same answer. Written so that a value that is not a
+        // number keeps the loop open.
+        const double rest = surface[component] + (openings[component] - group.area);
+        if (!(group.area <= kMaxHoleAreaRatio * rest)) {
+            result[index] = is_largest ? kOuterBoundaryReason : kUncertainOpeningReason;
+        }
+    }
+    return result;
 }
 
 struct UndirectedEdgeUse {
@@ -1089,7 +1278,8 @@ std::vector<bool> detail::apply_hole_patches(HalfedgeMesh& mesh,
     }
 }
 
-RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
+RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
+                              bool fill_outer_boundaries) {
     // TODO(repair): Liepa 2003 refines the patch (subdivide edges that are long
     // compared with the surrounding mesh) and fairs only the new interior
     // vertices. Neither step is implemented here.
@@ -1103,27 +1293,21 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     }
 
     const int largest = largest_loop_index(loops);
-    const bool protect_largest = loops.size() >= 2;
     const TriangleSoup soup = mesh.to_soup();
     const std::vector<Vec3> positions = soup.vertices;
-    // Undirected edges of the mesh as it is now. A lone loop uses them for the
-    // pre-check below; with several loops they keep patches from reusing an
-    // existing edge as a diagonal.
+    // Undirected edges of the mesh as it is now. A patch must not reuse one
+    // of them as a diagonal.
     std::unordered_set<std::uint64_t> mesh_edges;
-    {
-        for (const std::array<int, 3>& face : soup.faces) {
-            for (int corner = 0; corner < 3; ++corner) {
-                const int first = face[static_cast<std::size_t>(corner)];
-                const int second = face[static_cast<std::size_t>((corner + 1) % 3)];
-                const int low = std::min(first, second);
-                const int high = std::max(first, second);
-                mesh_edges.insert((static_cast<std::uint64_t>(static_cast<std::uint32_t>(low)) << 32) |
-                                  static_cast<std::uint32_t>(high));
-            }
+    for (const std::array<int, 3>& face : soup.faces) {
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            mesh_edges.insert(undirected_edge_key(face[corner], face[(corner + 1) % 3]));
         }
     }
-    // Loops that can be filled, by the limits alone. With two or more loops
-    // their folded rim spikes are looked up; a lone loop keeps its rim as is.
+    const std::vector<const char*> outer =
+        fill_outer_boundaries ? std::vector<const char*>(loops.size(), nullptr)
+                              : find_outer_boundaries(mesh, soup, loops);
+
+    // Holes that can be filled, by the limits alone.
     std::vector<const char*> reasons(loops.size(), nullptr);
     std::unordered_set<int> rim;
     for (int index = 0; index < report.boundary_loops_found; ++index) {
@@ -1134,15 +1318,16 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
             reason = "touches non-manifold edge";
         } else if (loop.nonmanifold_vertex) {
             reason = "touches non-manifold vertex";
-        } else if (protect_largest && index == largest) {
-            reason = "largest boundary preserved";
+        } else if (outer[static_cast<std::size_t>(index)] != nullptr) {
+            reason = outer[static_cast<std::size_t>(index)];
+            report.outer_boundaries_kept += reason == kOuterBoundaryReason ? 1 : 0;
         } else if (edges > max_boundary_edges) {
             reason = "exceeds max_boundary_edges";
         } else if (edges > kMaxBoundaryEdges) {
             reason = "boundary too long to triangulate";
         } else if (edges < 3) {
             reason = "degenerate boundary";
-        } else if (protect_largest && edges > 3) {
+        } else if (edges > 3) {
             rim.insert(loop.vertices.begin(), loop.vertices.end());
         }
     }
@@ -1159,17 +1344,11 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
         }
         HalfedgeMesh::BoundaryLoop loop = loops[static_cast<std::size_t>(index)];
         detail::HolePatch patch;
-        if (protect_largest && loop.vertices.size() > 3) {
+        if (loop.vertices.size() > 3) {
             patch.spike_faces = strip_folded_spikes(loop, soup, rim_faces);
         }
         PreparedLoop prepared = prepare_loop(loop, positions);
-        if (protect_largest) {
-            prepared.existing_edges = &mesh_edges;
-        }
-        if (loops.size() == 1 && loop_reuses_existing_edge(prepared, mesh_edges)) {
-            reason = "boundary is the outer boundary of an open surface";
-            continue;
-        }
+        prepared.existing_edges = &mesh_edges;
         patch.triangles = triangulate_loop(prepared);
         if (patch.triangles.empty()) {
             reason = "cannot triangulate boundary";
@@ -1184,12 +1363,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     for (std::size_t patch = 0; patch < patches.size(); ++patch) {
         const int index = patch_loop[patch];
         if (!applied[patch]) {
-            // A patch that cannot be inserted reuses edges the mesh already
-            // has, which for a lone loop means the loop encloses triangles
-            // that are already there. Reporting it as degenerate hid that.
-            reasons[static_cast<std::size_t>(index)] =
-                loops.size() == 1 ? "boundary is the outer boundary of an open surface"
-                                  : "could not insert patch";
+            reasons[static_cast<std::size_t>(index)] = "could not insert patch";
             continue;
         }
         report.holes_filled += 1;
