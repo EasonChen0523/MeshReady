@@ -123,6 +123,28 @@ assert(flags.length === 60, `flag count ${flags.length}`);
 assert(flags.slice(0, 57).every((flag) => flag === 0), "input faces were marked added");
 assert(flags.slice(57).every((flag) => flag === 1), "new faces were not marked added");
 
+// Rim spike removal deletes faces before filling adds any. The flags must
+// mark exactly the added faces, and the repair must not fail when more faces
+// were removed than added.
+for (const [name, expectRemoved, expectAdded] of [
+    ["rim_spike.ply", 1, 6],
+    ["three_rim_spikes.ply", 3, 1],
+    ["open_island.ply", 0, 2],
+]) {
+    const input = new Uint8Array(readFileSync(path.join(root, "data/synthetic", name)));
+    const spiked = repair(input, name, 10);
+    assert(spiked.ok, `${name}: ${spiked.error}`);
+    const spikedFill = JSON.parse(spiked.reportJson).repairs.fill_small_holes;
+    const added = spikedFill.faces_added;
+    assert(added === expectAdded, `${name} faces_added ${added}`);
+    assert(spikedFill.rim_spike_faces_removed === expectRemoved,
+        `${name} rim_spike_faces_removed ${spikedFill.rim_spike_faces_removed}`);
+    const spikedFlags = addedFlags(spiked.ply);
+    const firstAdded = spikedFlags.length - added;
+    assert(spikedFlags.every((flag, face) => flag === (face >= firstAdded ? 1 : 0)),
+        `${name} flags do not match the ${added} added faces`);
+}
+
 const untouched = repair(before, "before.ply", 0);
 assert(untouched.ok, untouched.error || "threshold 0 failed");
 const untouchedReport = JSON.parse(untouched.reportJson);

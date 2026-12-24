@@ -87,10 +87,9 @@ void print_usage(std::ostream& out) {
            "                                   not forced shut. Loops that touch\n"
            "                                   non-manifold vertices or edges are\n"
            "                                   skipped. Keep the value below the\n"
-           "                                   outer boundary length. Dangling\n"
-           "                                   sliver triangles on the rims of holes\n"
-           "                                   that will be filled are removed\n"
-           "                                   first.\n"
+           "                                   outer boundary length. Rim faces\n"
+           "                                   folded back over their neighbor are\n"
+           "                                   removed from holes that get filled.\n"
            "  --mark-added                     On PLY output, write a per-face uchar\n"
            "                                   property named added. 0 is a face that\n"
            "                                   was already in the input. 1 is a face\n"
@@ -427,12 +426,7 @@ int run(int argc, char** argv) {
     // Repairs run in order: weld duplicate points, remove small components,
     // fix non-manifold edges, fill small holes. Welding first means a seam
     // that looked like two components becomes one before removal counts
-    // components. Removal deletes faces and rebuilds the mesh,
-    // so the face count must be captured after removal and before filling:
-    // hole filling only appends faces, so indices below this count are the
-    // faces that survived removal and anything after them was added by this
-    // run. Capturing the count before removal would mislabel faces after
-    // removal renumbered them.
+    // components.
     meshready::RepairReport weld_report;
     if (weld_duplicates) {
         weld_report = meshready::weld_duplicate_points(mesh, weld_epsilon);
@@ -445,10 +439,6 @@ int run(int argc, char** argv) {
     if (fix_non_manifold) {
         fix_report = meshready::fix_non_manifold(mesh);
     }
-    // The face count is captured after removal and fixing and before
-    // filling: fixing duplicates vertices but never deletes or adds faces,
-    // so this is still the count of faces that survived the earlier passes.
-    const int faces_before_fill = mesh.face_count();
     meshready::RepairReport fill_report;
     if (fill_holes) {
         fill_report = meshready::fill_small_holes(mesh, max_boundary_edges);
@@ -521,16 +511,7 @@ int run(int argc, char** argv) {
         if (meshready::is_stl(output_format)) {
             throw std::runtime_error("--mark-added applies only to PLY output");
         }
-        // Faces before filling are the input faces that survived removal;
-        // anything after them was appended by hole filling.
-        const std::size_t original = static_cast<std::size_t>(faces_before_fill);
-        if (soup.faces.size() < original) {
-            throw std::runtime_error("repair removed faces after filling; --mark-added cannot label them");
-        }
-        soup.face_added.assign(soup.faces.size(), 0);
-        for (std::size_t index = original; index < soup.faces.size(); ++index) {
-            soup.face_added[index] = 1;
-        }
+        soup.face_added = meshready::added_face_flags(mesh, fill_report);
         int marked = 0;
         for (unsigned char flag : soup.face_added) {
             if (flag != 0) {

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -422,6 +423,53 @@ void test_fix_non_manifold_manifold_unchanged() {
     EXPECT(cube.to_soup().faces == cube_soup.faces);
 }
 
+// Performance regression test: splitting used to scan every edge at every
+// vertex, which took about a minute on this 80,000-face grid. It now takes a
+// fraction of a second; the bound is generous so slow machines and sanitizer
+// builds pass, but the quadratic version does not. Fins on interior edges,
+// far enough apart not to share a vertex, are the only non-manifold geometry,
+// so each one must split off alone and leave the sheet whole.
+void test_fix_non_manifold_large_mesh() {
+    constexpr int kCells = 200;
+    constexpr int kFins = 20;
+    TriangleSoup soup;
+    for (int j = 0; j <= kCells; ++j) {
+        for (int i = 0; i <= kCells; ++i) {
+            soup.vertices.push_back(Vec3{static_cast<double>(i), static_cast<double>(j), 0});
+        }
+    }
+    const auto index_of = [](int i, int j) { return j * (kCells + 1) + i; };
+    for (int j = 0; j < kCells; ++j) {
+        for (int i = 0; i < kCells; ++i) {
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j), index_of(i + 1, j + 1)});
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j + 1), index_of(i, j + 1)});
+        }
+    }
+    const int sheet_faces = static_cast<int>(soup.faces.size());
+    const int sheet_vertices = static_cast<int>(soup.vertices.size());
+    for (int fin = 0; fin < kFins; ++fin) {
+        const int i = 5 + fin * 9;
+        const int tip = static_cast<int>(soup.vertices.size());
+        soup.vertices.push_back(Vec3{i + 0.5, 100, 1});
+        soup.faces.push_back({index_of(i, 100), index_of(i + 1, 100), tip});
+    }
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), kFins);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto fixed = meshready::fix_non_manifold(mesh);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    std::cout << "large mesh non-manifold fix: " << elapsed.count() << " ms\n";
+    EXPECT(elapsed.count() < 20000);
+
+    EXPECT_EQ(fixed.non_manifold_edges_fixed, kFins);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    EXPECT_EQ(mesh.face_count(), sheet_faces + kFins);
+    EXPECT_EQ(mesh.vertex_count(), sheet_vertices + 3 * kFins);
+    EXPECT_EQ(mesh.component_count(), 1 + kFins);
+}
+
 void test_fix_non_manifold_empty() {
     HalfedgeMesh empty = HalfedgeMesh::from_soup(TriangleSoup{}, false);
     const auto fixed = meshready::fix_non_manifold(empty);
@@ -678,6 +726,7 @@ int main() {
     test_fix_non_manifold_fan();
     test_fix_non_manifold_same_direction();
     test_fix_non_manifold_manifold_unchanged();
+    test_fix_non_manifold_large_mesh();
     test_fix_non_manifold_empty();
     test_fix_then_fill();
     test_duplicate_points_exact();

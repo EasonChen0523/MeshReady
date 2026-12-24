@@ -163,23 +163,12 @@ emscripten::val repair_mesh(const emscripten::val& input, const std::string& fil
         if (fix_non_manifold) {
             fix_report = meshready::fix_non_manifold(mesh);
         }
-        // Hole filling only appends faces, so indices below this count are the
-        // faces that survived removal and non-manifold repair and anything
-        // after them was added by this run.
-        const int faces_before_repair = mesh.face_count();
         const meshready::RepairReport fill_report =
             meshready::fill_small_holes(mesh, max_boundary_edges);
 
         const meshready::MeshStats stats = mesh.stats();
         meshready::TriangleSoup soup = mesh.to_soup();
-        const std::size_t original = static_cast<std::size_t>(faces_before_repair);
-        if (soup.faces.size() < original) {
-            throw std::runtime_error("repair removed faces; added flags cannot be assigned");
-        }
-        soup.face_added.assign(soup.faces.size(), 0);
-        for (std::size_t index = original; index < soup.faces.size(); ++index) {
-            soup.face_added[index] = 1;
-        }
+        soup.face_added = meshready::added_face_flags(mesh, fill_report);
 
         const std::string output_name = repaired_filename(filename);
         const std::vector<unsigned char> ply =

@@ -1,8 +1,11 @@
 #include "meshready/repair.hpp"
 
+#include "repair_internal.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -333,112 +336,136 @@ int largest_loop_index(const std::vector<HalfedgeMesh::BoundaryLoop>& loops) {
     return largest;
 }
 
-// Remove dangling sliver triangles from the rims of holes that will be
-// filled. A face is removed when one of its corners is a vertex of such a
-// hole rim with no other incident face (the tip of a spike), and the edge
-// opposite that corner is shared with another face, so the face hangs off
-// the surface by one edge. Scanner noise produces these at hole rims; they
-// are usually folded over and they make the patch either fail to insert or
-// fold along the sliver. Removing one shortens its loop by one edge.
-// Only loops that are not the largest, have more than three edges and fit
-// max_boundary_edges are considered, and only when there are at least two
-// loops, so an open surface's outer boundary and an isolated triangle are
-// never touched. Repeats up to kMaxRimSpikeRounds times for chained spikes.
-// Returns the number of faces removed.
-constexpr int kMaxRimSpikeRounds = 3;
+// --- Folded rim spikes ------------------------------------------------------
 
-int remove_rim_spikes(HalfedgeMesh& mesh, int max_boundary_edges) {
-    int removed_total = 0;
-    for (int round = 0; round < kMaxRimSpikeRounds; ++round) {
-        const std::vector<HalfedgeMesh::BoundaryLoop> loops = mesh.boundary_loops();
-        if (loops.size() < 2) {
-            break;
-        }
-        const int largest = largest_loop_index(loops);
-        std::unordered_set<int> rim;
-        for (int index = 0; index < static_cast<int>(loops.size()); ++index) {
-            const HalfedgeMesh::BoundaryLoop& loop = loops[static_cast<std::size_t>(index)];
-            const int edges = static_cast<int>(loop.vertices.size());
-            if (index == largest || edges <= 3 || edges > max_boundary_edges || edges > kMaxBoundaryEdges ||
-                loop.nonmanifold_edge || loop.nonmanifold_vertex) {
-                continue;
+// A rim face is a spike only when it folds back over the face it hangs from:
+// their normals differ by more than 135 degrees, so less than 45 degrees is
+// left between the two faces. 0 is a flat continuation and 180 lies flat on
+// top of the neighbor. The limit is above the sharpest edges of ordinary
+// solids (cube 90, regular tetrahedron 109.5, equilateral prism 120), with
+// margin for noise.
+constexpr double kSpikeFoldCosine = -0.70710678118654752440;  // cos(135 degrees)
+
+// A triangle whose height is below this fraction of its longest edge has no
+// trustworthy normal: float32 rounding alone can flip it. It never counts as
+// folded, so a flat needle-thin sliver is kept.
+constexpr double kMinNormalHeightRatio = 1e-3;
+
+// Unnormalized normal of a face. Returns false when it is not reliable.
+bool reliable_face_normal(const TriangleSoup& soup, int face, DVec3& normal) {
+    const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+    const DVec3 a = to_dvec(soup.vertices[static_cast<std::size_t>(corners[0])]);
+    const DVec3 b = to_dvec(soup.vertices[static_cast<std::size_t>(corners[1])]);
+    const DVec3 c = to_dvec(soup.vertices[static_cast<std::size_t>(corners[2])]);
+    normal = cross(sub(b, a), sub(c, a));
+    const double longest = std::max({length(sub(b, a)), length(sub(c, b)), length(sub(a, c))});
+    // |normal| is longest * height.
+    return length(normal) > kMinNormalHeightRatio * longest * longest;
+}
+
+bool folds_over(const DVec3& normal, const DVec3& neighbor) {
+    return dot(normal, neighbor) < kSpikeFoldCosine * length(normal) * length(neighbor);
+}
+
+// Faces around the rim vertices of the loops that may lose spikes.
+struct RimFaces {
+    std::unordered_map<int, std::vector<int>> at_vertex;
+    // Every edge with at least one rim endpoint.
+    std::unordered_map<std::uint64_t, std::vector<int>> at_edge;
+};
+
+RimFaces collect_rim_faces(const TriangleSoup& soup, const std::unordered_set<int>& rim) {
+    RimFaces result;
+    for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (int corner = 0; corner < 3; ++corner) {
+            const int vertex = corners[static_cast<std::size_t>(corner)];
+            const int next = corners[static_cast<std::size_t>((corner + 1) % 3)];
+            const bool on_rim = rim.count(vertex) != 0;
+            if (on_rim) {
+                result.at_vertex[vertex].push_back(face);
             }
-            rim.insert(loop.vertices.begin(), loop.vertices.end());
-        }
-        if (rim.empty()) {
-            break;
-        }
-        const TriangleSoup soup = mesh.to_soup();
-        std::unordered_map<int, int> rim_face_count;
-        std::unordered_map<std::uint64_t, int> edge_face_count;
-        for (const std::array<int, 3>& face : soup.faces) {
-            for (int corner = 0; corner < 3; ++corner) {
-                const int vertex = face[static_cast<std::size_t>(corner)];
-                if (rim.count(vertex) != 0) {
-                    rim_face_count[vertex] += 1;
-                }
-                edge_face_count[undirected_edge_key(vertex, face[static_cast<std::size_t>((corner + 1) % 3)])] += 1;
-            }
-        }
-        std::vector<bool> remove(soup.faces.size(), false);
-        int removed = 0;
-        for (std::size_t face = 0; face < soup.faces.size(); ++face) {
-            const std::array<int, 3>& corners = soup.faces[face];
-            for (int corner = 0; corner < 3; ++corner) {
-                const int tip = corners[static_cast<std::size_t>(corner)];
-                if (rim.count(tip) == 0 || rim_face_count[tip] != 1) {
-                    continue;
-                }
-                const int left = corners[static_cast<std::size_t>((corner + 1) % 3)];
-                const int right = corners[static_cast<std::size_t>((corner + 2) % 3)];
-                if (edge_face_count[undirected_edge_key(left, right)] == 2) {
-                    remove[face] = true;
-                    ++removed;
-                    break;
-                }
-            }
-        }
-        if (removed == 0) {
-            break;
-        }
-        // Drop the faces, and the spike tips they leave unused. Vertices that
-        // were already unused stay, so this pass changes nothing else.
-        std::vector<bool> used_before(soup.vertices.size(), false);
-        std::vector<bool> used_after(soup.vertices.size(), false);
-        for (std::size_t face = 0; face < soup.faces.size(); ++face) {
-            for (const int vertex : soup.faces[face]) {
-                used_before[static_cast<std::size_t>(vertex)] = true;
-                if (!remove[face]) {
-                    used_after[static_cast<std::size_t>(vertex)] = true;
-                }
+            if (on_rim || rim.count(next) != 0) {
+                result.at_edge[undirected_edge_key(vertex, next)].push_back(face);
             }
         }
-        TriangleSoup kept;
-        std::vector<int> remap(soup.vertices.size(), -1);
-        for (std::size_t vertex = 0; vertex < soup.vertices.size(); ++vertex) {
-            if (used_before[vertex] && !used_after[vertex]) {
-                continue;
-            }
-            remap[vertex] = static_cast<int>(kept.vertices.size());
-            kept.vertices.push_back(soup.vertices[vertex]);
-        }
-        const bool has_added = soup.face_added.size() == soup.faces.size();
-        for (std::size_t face = 0; face < soup.faces.size(); ++face) {
-            if (remove[face]) {
-                continue;
-            }
-            const std::array<int, 3>& corners = soup.faces[face];
-            kept.faces.push_back({remap[static_cast<std::size_t>(corners[0])],
-                                  remap[static_cast<std::size_t>(corners[1])],
-                                  remap[static_cast<std::size_t>(corners[2])]});
-            if (has_added) {
-                kept.face_added.push_back(soup.face_added[face]);
-            }
-        }
-        mesh = HalfedgeMesh::from_soup(kept, false, mesh.skipped_degenerate_face_count());
-        removed_total += removed;
     }
-    return removed_total;
+    return result;
+}
+
+// Take folded spikes off one loop, without touching the mesh, and return their
+// faces. The tip of a spike has no other face, so both of its edges are on the
+// loop, and dropping the spike replaces them with its base edge: the loop gets
+// one edge shorter and nothing else changes. Repeats so that a spike folded
+// onto another spike goes too, and stops at three edges.
+//
+// The face a spike hangs from must have another face attached, so two faces
+// folded onto each other are both kept and a component is never used up.
+std::vector<int> strip_folded_spikes(HalfedgeMesh::BoundaryLoop& loop, const TriangleSoup& soup,
+                                     const RimFaces& rim) {
+    std::vector<int> removed;
+    const auto is_live = [&removed](int face) {
+        return std::find(removed.begin(), removed.end(), face) == removed.end();
+    };
+    // The one live face on an edge other than `face`, or -1.
+    const auto across = [&](int first, int second, int face) {
+        for (const int other : rim.at_edge.at(undirected_edge_key(first, second))) {
+            if (other != face && is_live(other)) {
+                return other;
+            }
+        }
+        return -1;
+    };
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t index = 0; index < loop.vertices.size() && loop.vertices.size() > 3; ++index) {
+            const std::size_t count = loop.vertices.size();
+            const std::size_t previous = (index + count - 1) % count;
+            const int tip = loop.vertices[index];
+            int spike = -1;
+            int live_faces = 0;
+            for (const int face : rim.at_vertex.at(tip)) {
+                if (is_live(face)) {
+                    spike = face;
+                    ++live_faces;
+                }
+            }
+            if (live_faces != 1) {
+                continue;
+            }
+            const int left = loop.vertices[previous];
+            const int right = loop.vertices[(index + 1) % count];
+            const int base = across(left, right, spike);
+            if (base < 0) {
+                continue;
+            }
+            int base_neighbors = 0;
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(base)];
+            for (int corner = 0; corner < 3; ++corner) {
+                const int from = corners[static_cast<std::size_t>(corner)];
+                const int to = corners[static_cast<std::size_t>((corner + 1) % 3)];
+                base_neighbors += across(from, to, base) >= 0 ? 1 : 0;
+            }
+            DVec3 spike_normal;
+            DVec3 base_normal;
+            if (base_neighbors < 2 || !reliable_face_normal(soup, spike, spike_normal) ||
+                !reliable_face_normal(soup, base, base_normal) ||
+                !folds_over(spike_normal, base_normal)) {
+                continue;
+            }
+            removed.push_back(spike);
+            const double size = length(base_normal);
+            loop.neighbor_normals[previous] =
+                Vec3{base_normal.x / size, base_normal.y / size, base_normal.z / size};
+            const auto offset = static_cast<std::ptrdiff_t>(index);
+            loop.vertices.erase(loop.vertices.begin() + offset);
+            loop.neighbor_normals.erase(loop.neighbor_normals.begin() + offset);
+            changed = true;
+            break;
+        }
+    }
+    return removed;
 }
 
 void skip_loop(RepairReport& report, int edge_count, const char* reason) {
@@ -783,6 +810,19 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
         }
     }
 
+    // Manifold edges by endpoint, so each vertex below visits only its own
+    // edges. Scanning every edge at every vertex is quadratic in mesh size.
+    // The pointers stay valid: `edges` is not modified after this.
+    std::vector<std::vector<const UndirectedEdgeUse*>> manifold_edges(
+        static_cast<std::size_t>(vertex_count));
+    for (const auto& entry : edges) {
+        const UndirectedEdgeUse& use = entry.second;
+        if (use.manifold()) {
+            manifold_edges[static_cast<std::size_t>(use.low)].push_back(&use);
+            manifold_edges[static_cast<std::size_t>(use.high)].push_back(&use);
+        }
+    }
+
     // face_vertex_new[face][corner] is the new vertex index for that corner.
     std::vector<std::array<int, 3>> face_vertex_new(static_cast<std::size_t>(face_count));
     TriangleSoup rebuilt;
@@ -812,16 +852,9 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
             }
             return root;
         };
-        for (const auto& entry : edges) {
-            const UndirectedEdgeUse& use = entry.second;
-            if (!use.manifold()) {
-                continue;
-            }
-            if (use.low != vertex && use.high != vertex) {
-                continue;
-            }
-            const int left = local_index.at(use.faces[0]);
-            const int right = local_index.at(use.faces[1]);
+        for (const UndirectedEdgeUse* use : manifold_edges[static_cast<std::size_t>(vertex)]) {
+            const int left = local_index.at(use->faces[0]);
+            const int right = local_index.at(use->faces[1]);
             const int left_root = find_root(left);
             const int right_root = find_root(right);
             if (left_root != right_root) {
@@ -972,13 +1005,96 @@ RepairReport weld_duplicate_points(HalfedgeMesh& mesh, double epsilon) {
     return report;
 }
 
+std::vector<bool> detail::apply_hole_patches(HalfedgeMesh& mesh,
+                                             const std::vector<HolePatch>& patches) {
+    std::vector<bool> applied(patches.size(), true);
+    const TriangleSoup original = mesh.to_soup();
+    const int skipped = mesh.skipped_degenerate_face_count();
+    bool modified = false;
+    // Each round applies every patch still marked as applied. When one cannot
+    // be inserted, it is unmarked and the round is redone from the original
+    // mesh, which restores that hole's spikes along with everything else.
+    for (;;) {
+        std::vector<bool> remove(original.faces.size(), false);
+        bool any_spike = false;
+        for (std::size_t patch = 0; patch < patches.size(); ++patch) {
+            if (applied[patch]) {
+                for (const int face : patches[patch].spike_faces) {
+                    remove[static_cast<std::size_t>(face)] = true;
+                    any_spike = true;
+                }
+            }
+        }
+        std::vector<int> remap(original.vertices.size());
+        if (any_spike) {
+            // Drop the spike faces and the tips they leave unused. Vertices
+            // that were already unused stay.
+            std::vector<bool> used_before(original.vertices.size(), false);
+            std::vector<bool> used_after(original.vertices.size(), false);
+            for (std::size_t face = 0; face < original.faces.size(); ++face) {
+                for (const int vertex : original.faces[face]) {
+                    used_before[static_cast<std::size_t>(vertex)] = true;
+                    if (!remove[face]) {
+                        used_after[static_cast<std::size_t>(vertex)] = true;
+                    }
+                }
+            }
+            TriangleSoup kept;
+            for (std::size_t vertex = 0; vertex < original.vertices.size(); ++vertex) {
+                if (used_before[vertex] && !used_after[vertex]) {
+                    remap[vertex] = -1;
+                    continue;
+                }
+                remap[vertex] = static_cast<int>(kept.vertices.size());
+                kept.vertices.push_back(original.vertices[vertex]);
+            }
+            for (std::size_t face = 0; face < original.faces.size(); ++face) {
+                if (!remove[face]) {
+                    const std::array<int, 3>& corners = original.faces[face];
+                    kept.faces.push_back({remap[static_cast<std::size_t>(corners[0])],
+                                          remap[static_cast<std::size_t>(corners[1])],
+                                          remap[static_cast<std::size_t>(corners[2])]});
+                }
+            }
+            mesh = HalfedgeMesh::from_soup(kept, false, skipped);
+        } else {
+            for (std::size_t vertex = 0; vertex < remap.size(); ++vertex) {
+                remap[vertex] = static_cast<int>(vertex);
+            }
+            if (modified) {
+                mesh = HalfedgeMesh::from_soup(original, false, skipped);
+            }
+        }
+        modified = true;
+
+        bool failed = false;
+        for (std::size_t patch = 0; patch < patches.size() && !failed; ++patch) {
+            if (!applied[patch]) {
+                continue;
+            }
+            for (const std::array<int, 3>& triangle : patches[patch].triangles) {
+                // A dropped vertex maps to -1, which add_triangle rejects.
+                if (!mesh.add_triangle(remap[static_cast<std::size_t>(triangle[0])],
+                                       remap[static_cast<std::size_t>(triangle[1])],
+                                       remap[static_cast<std::size_t>(triangle[2])])) {
+                    applied[patch] = false;
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if (!failed) {
+            return applied;
+        }
+    }
+}
+
 RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     // TODO(repair): Liepa 2003 refines the patch (subdivide edges that are long
     // compared with the surrounding mesh) and fairs only the new interior
     // vertices. Neither step is implemented here.
     RepairReport report;
     report.max_boundary_edges = max_boundary_edges;
-    report.rim_spike_faces_removed = remove_rim_spikes(mesh, max_boundary_edges);
 
     const std::vector<HalfedgeMesh::BoundaryLoop> loops = mesh.boundary_loops();
     report.boundary_loops_found = static_cast<int>(loops.size());
@@ -990,8 +1106,6 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
     const bool protect_largest = loops.size() >= 2;
     const TriangleSoup soup = mesh.to_soup();
     const std::vector<Vec3> positions = soup.vertices;
-    // Undirected edges of the mesh as it is now, used only by the lone-loop
-    // pre-check below. Built lazily: a mesh with several loops never needs it.
     // Undirected edges of the mesh as it is now. A lone loop uses them for the
     // pre-check below; with several loops they keep patches from reusing an
     // existing edge as a diagonal.
@@ -1008,87 +1122,108 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges) {
             }
         }
     }
-    bool filled_largest = false;
-
+    // Loops that can be filled, by the limits alone. With two or more loops
+    // their folded rim spikes are looked up; a lone loop keeps its rim as is.
+    std::vector<const char*> reasons(loops.size(), nullptr);
+    std::unordered_set<int> rim;
     for (int index = 0; index < report.boundary_loops_found; ++index) {
         const HalfedgeMesh::BoundaryLoop& loop = loops[static_cast<std::size_t>(index)];
         const int edges = static_cast<int>(loop.vertices.size());
+        const char*& reason = reasons[static_cast<std::size_t>(index)];
         if (loop.nonmanifold_edge) {
-            skip_loop(report, edges, "touches non-manifold edge");
-            continue;
+            reason = "touches non-manifold edge";
+        } else if (loop.nonmanifold_vertex) {
+            reason = "touches non-manifold vertex";
+        } else if (protect_largest && index == largest) {
+            reason = "largest boundary preserved";
+        } else if (edges > max_boundary_edges) {
+            reason = "exceeds max_boundary_edges";
+        } else if (edges > kMaxBoundaryEdges) {
+            reason = "boundary too long to triangulate";
+        } else if (edges < 3) {
+            reason = "degenerate boundary";
+        } else if (protect_largest && edges > 3) {
+            rim.insert(loop.vertices.begin(), loop.vertices.end());
         }
-        if (loop.nonmanifold_vertex) {
-            skip_loop(report, edges, "touches non-manifold vertex");
-            continue;
-        }
-        if (protect_largest && index == largest) {
-            skip_loop(report, edges, "largest boundary preserved");
-            continue;
-        }
-        if (edges > max_boundary_edges) {
-            skip_loop(report, edges, "exceeds max_boundary_edges");
-            continue;
-        }
-        if (edges > kMaxBoundaryEdges) {
-            skip_loop(report, edges, "boundary too long to triangulate");
-            continue;
-        }
-        if (edges < 3) {
-            skip_loop(report, edges, "degenerate boundary");
-            continue;
-        }
+    }
+    const RimFaces rim_faces = rim.empty() ? RimFaces{} : collect_rim_faces(soup, rim);
 
+    // Plan every hole against the unchanged mesh, then apply the plans. A hole
+    // that cannot be triangulated never gets a plan, so its spikes stay.
+    std::vector<detail::HolePatch> patches;
+    std::vector<int> patch_loop;
+    for (int index = 0; index < report.boundary_loops_found; ++index) {
+        const char*& reason = reasons[static_cast<std::size_t>(index)];
+        if (reason != nullptr) {
+            continue;
+        }
+        HalfedgeMesh::BoundaryLoop loop = loops[static_cast<std::size_t>(index)];
+        detail::HolePatch patch;
+        if (protect_largest && loop.vertices.size() > 3) {
+            patch.spike_faces = strip_folded_spikes(loop, soup, rim_faces);
+        }
         PreparedLoop prepared = prepare_loop(loop, positions);
         if (protect_largest) {
             prepared.existing_edges = &mesh_edges;
         }
         if (loops.size() == 1 && loop_reuses_existing_edge(prepared, mesh_edges)) {
-            skip_loop(report, edges, "boundary is the outer boundary of an open surface");
+            reason = "boundary is the outer boundary of an open surface";
             continue;
         }
-        const std::vector<std::array<int, 3>> triangles = triangulate_loop(prepared);
-        if (triangles.empty()) {
-            skip_loop(report, edges, "cannot triangulate boundary");
+        patch.triangles = triangulate_loop(prepared);
+        if (patch.triangles.empty()) {
+            reason = "cannot triangulate boundary";
             continue;
         }
+        patches.push_back(std::move(patch));
+        patch_loop.push_back(index);
+    }
 
-        const TriangleSoup checkpoint = mesh.to_soup();
-        const int skipped_before = mesh.skipped_degenerate_face_count();
-        bool added = true;
-        for (const std::array<int, 3>& triangle : triangles) {
-            if (!mesh.add_triangle(triangle[0], triangle[1], triangle[2])) {
-                added = false;
-                break;
-            }
-        }
-        if (!added) {
-            mesh = HalfedgeMesh::from_soup(checkpoint, false, skipped_before);
+    bool filled_largest = false;
+    const std::vector<bool> applied = detail::apply_hole_patches(mesh, patches);
+    for (std::size_t patch = 0; patch < patches.size(); ++patch) {
+        const int index = patch_loop[patch];
+        if (!applied[patch]) {
             // A patch that cannot be inserted reuses edges the mesh already
             // has, which for a lone loop means the loop encloses triangles
             // that are already there. Reporting it as degenerate hid that.
-            if (loops.size() == 1) {
-                skip_loop(report, edges, "boundary is the outer boundary of an open surface");
-            } else {
-                skip_loop(report, edges, "could not insert patch");
-            }
+            reasons[static_cast<std::size_t>(index)] =
+                loops.size() == 1 ? "boundary is the outer boundary of an open surface"
+                                  : "could not insert patch";
             continue;
         }
         report.holes_filled += 1;
-        report.faces_added += static_cast<int>(triangles.size());
+        report.faces_added += static_cast<int>(patches[patch].triangles.size());
+        report.rim_spike_faces_removed += static_cast<int>(patches[patch].spike_faces.size());
         if (index == largest) {
             filled_largest = true;
+        }
+    }
+    for (std::size_t index = 0; index < loops.size(); ++index) {
+        if (reasons[index] != nullptr) {
+            skip_loop(report, static_cast<int>(loops[index].vertices.size()), reasons[index]);
         }
     }
 
     // One invariant check per repair pass, not per added triangle or per
     // loop: add_triangle() no longer validates, so this is where a broken
     // twin pairing or edge index is caught before the caller writes the
-    // mesh. A patch that failed to insert was already rolled back through
-    // from_soup(), which validates on its own.
+    // mesh.
     mesh.validate_invariants();
     report.holes_skipped = static_cast<int>(report.skipped.size());
     report.largest_boundary_preserved = !filled_largest;
     return report;
+}
+
+std::vector<unsigned char> added_face_flags(const HalfedgeMesh& mesh,
+                                            const RepairReport& fill_report) {
+    const int face_count = mesh.face_count();
+    if (fill_report.faces_added < 0 || fill_report.faces_added > face_count) {
+        throw std::invalid_argument("fill report does not match the mesh");
+    }
+    std::vector<unsigned char> flags(static_cast<std::size_t>(face_count), 0);
+    std::fill(flags.end() - fill_report.faces_added, flags.end(), static_cast<unsigned char>(1));
+    return flags;
 }
 
 RepairReport remove_small_components(HalfedgeMesh& mesh, int min_faces, bool keep_largest) {

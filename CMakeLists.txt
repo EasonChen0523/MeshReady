@@ -45,67 +45,105 @@ endfunction()
 meshready_test(test_topology tests/test_topology.cpp)
 meshready_test(test_io tests/test_io.cpp)
 meshready_test(test_holes tests/test_holes.cpp)
+# For repair_internal.hpp: the patch rollback cannot be reached from outside.
+target_include_directories(test_holes PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
-add_test(
-  NAME cli_tetrahedron
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_out.stl
-          --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_report.json)
-set_tests_properties(cli_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION "vertices: 4")
+# Run the CLI and require exit code 0 and all of the expected output: LINES
+# are whole stdout lines, TEXT are substrings. See tests/cli_expect.cmake.
+function(meshready_cli_test name)
+  cmake_parse_arguments(PARSE_ARGV 1 TEST "" "" "ARGS;LINES;TEXT")
+  foreach(list ARGS LINES TEXT)
+    string(REPLACE ";" "|" TEST_${list} "${TEST_${list}}")
+  endforeach()
+  add_test(
+    NAME ${name}
+    COMMAND ${CMAKE_COMMAND}
+            -DPROG=$<TARGET_FILE:meshready>
+            "-DARGS=${TEST_ARGS}"
+            "-DLINES=${TEST_LINES}"
+            "-DTEXT=${TEST_TEXT}"
+            -P ${CMAKE_SOURCE_DIR}/tests/cli_expect.cmake)
+endfunction()
 
-add_test(
-  NAME cli_two_triangles
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_out.ply
-          --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_report.json)
-set_tests_properties(cli_two_triangles PROPERTIES PASS_REGULAR_EXPRESSION "components: 2")
+# The checker itself must fail when only some expectations hold, when a line
+# only matches as a prefix, and when the exit code is not zero (this STL run
+# prints its stats and then rejects --mark-added). Each test passes only when
+# the checker reports that specific reason.
+set(tetrahedron_args
+    ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+    -o ${CMAKE_CURRENT_BINARY_DIR}/checker.stl)
+meshready_cli_test(checker_rejects_partial_match
+  ARGS ${tetrahedron_args} LINES "faces: 4" "faces: 5")
+set_tests_properties(checker_rejects_partial_match PROPERTIES
+  PASS_REGULAR_EXPRESSION "missing output line 'faces: 5'")
+meshready_cli_test(checker_rejects_prefix_match
+  ARGS ${tetrahedron_args} LINES "output_format: stl")
+set_tests_properties(checker_rejects_prefix_match PROPERTIES
+  PASS_REGULAR_EXPRESSION "missing output line 'output_format: stl'")
+meshready_cli_test(checker_rejects_nonzero_exit
+  ARGS ${tetrahedron_args} --mark-added LINES "faces: 4")
+set_tests_properties(checker_rejects_nonzero_exit PROPERTIES
+  PASS_REGULAR_EXPRESSION "exit code 1, expected 0")
 
-add_test(
-  NAME cli_nonmanifold_fan
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/fan_out.stl)
-set_tests_properties(cli_nonmanifold_fan PROPERTIES PASS_REGULAR_EXPRESSION "non_manifold_edges: 1")
+meshready_cli_test(cli_tetrahedron
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_out.stl
+       --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_report.json
+  LINES "vertices: 4")
 
-add_test(
-  NAME cli_ascii_flag
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_ascii.stl
-          --ascii)
-set_tests_properties(cli_ascii_flag PROPERTIES PASS_REGULAR_EXPRESSION "output_format: stl_ascii")
+meshready_cli_test(cli_two_triangles
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_out.ply
+       --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_report.json
+  LINES "components: 2")
 
-add_test(
-  NAME cli_fill_holes_closed
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_filled.stl
-          --fill-holes 32
-          --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fill_report.json)
-set_tests_properties(cli_fill_holes_closed PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+meshready_cli_test(cli_nonmanifold_fan
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/fan_out.stl
+  LINES "non_manifold_edges: 1")
 
-add_test(
-  NAME cli_help_fill_holes
-  COMMAND meshready --help)
-set_tests_properties(cli_help_fill_holes PROPERTIES PASS_REGULAR_EXPRESSION "--fill-holes")
+meshready_cli_test(cli_ascii_flag
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_ascii.stl
+       --ascii
+  LINES "output_format: stl_ascii")
 
-add_test(
-  NAME cli_help_mark_added
-  COMMAND meshready --help)
-set_tests_properties(cli_help_mark_added PROPERTIES PASS_REGULAR_EXPRESSION "--mark-added")
+meshready_cli_test(cli_fill_holes_closed
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_filled.stl
+       --fill-holes 32
+       --report ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fill_report.json
+  LINES "holes_filled: 0")
 
-add_test(
-  NAME cli_mark_added_demo
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/viewer/demo/before.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/demo_marked.ply
-          --fill-holes 8
-          --mark-added
-          --ascii
-          --report ${CMAKE_CURRENT_BINARY_DIR}/demo_marked_report.json)
-set_tests_properties(cli_mark_added_demo PROPERTIES PASS_REGULAR_EXPRESSION "mark_added: 3")
+meshready_cli_test(cli_help_fill_holes
+  ARGS --help
+  TEXT "--fill-holes")
+
+meshready_cli_test(cli_help_mark_added
+  ARGS --help
+  TEXT "--mark-added")
+
+meshready_cli_test(cli_mark_added_demo
+  ARGS ${CMAKE_SOURCE_DIR}/viewer/demo/before.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/demo_marked.ply
+       --fill-holes 8
+       --mark-added
+       --ascii
+       --report ${CMAKE_CURRENT_BINARY_DIR}/demo_marked_report.json
+  LINES "mark_added: 3")
+
+# Rim spike removal deletes faces before filling adds any. The flags must
+# still mark exactly the added faces, and the run must not fail when more
+# faces were removed than added.
+foreach(fixture rim_spike three_rim_spikes open_island)
+  add_test(
+    NAME cli_mark_added_${fixture}
+    COMMAND ${CMAKE_COMMAND}
+            -DPROG=$<TARGET_FILE:meshready>
+            -DINPUT=${CMAKE_SOURCE_DIR}/data/synthetic/${fixture}.ply
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_${fixture}.ply
+            -P ${CMAKE_SOURCE_DIR}/tests/mark_added_flags.cmake)
+endforeach()
 
 add_test(
   NAME cli_mark_added_stl_rejected
@@ -115,62 +153,48 @@ add_test(
           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mark_added_rejected.stl
           -P ${CMAKE_SOURCE_DIR}/tests/mark_added_requires_ply.cmake)
 
-add_test(
-  NAME cli_remove_small_components_two_triangles
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed.ply
-          --remove-small-components 2
-          --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_report.json)
-set_tests_properties(cli_remove_small_components_two_triangles PROPERTIES PASS_REGULAR_EXPRESSION "faces: 0")
+meshready_cli_test(cli_remove_small_components_two_triangles
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed.ply
+       --remove-small-components 2
+       --report ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_report.json
+  LINES "faces: 0")
 
-add_test(
-  NAME cli_remove_small_components_keeps_tetrahedron
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_kept.stl
-          --remove-small-components 2)
-set_tests_properties(cli_remove_small_components_keeps_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION "faces: 4")
+meshready_cli_test(cli_remove_small_components_keeps_tetrahedron
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_kept.stl
+       --remove-small-components 2
+  LINES "faces: 4")
 
-add_test(
-  NAME cli_remove_small_components_mark_added
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_marked.ply
-          --remove-small-components 2
-          --fill-holes 8
-          --mark-added
-          --ascii)
-set_tests_properties(cli_remove_small_components_mark_added PROPERTIES PASS_REGULAR_EXPRESSION "mark_added: 0")
+meshready_cli_test(cli_remove_small_components_mark_added
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_removed_marked.ply
+       --remove-small-components 2
+       --fill-holes 8
+       --mark-added
+       --ascii
+  LINES "mark_added: 0")
 
-add_test(
-  NAME cli_fix_non_manifold_fan
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed.stl
-          --fix-non-manifold
-          --report ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed_report.json)
-set_tests_properties(cli_fix_non_manifold_fan PROPERTIES PASS_REGULAR_EXPRESSION
-  "non_manifold_edges: 0;faces: 3")
+meshready_cli_test(cli_fix_non_manifold_fan
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/nonmanifold_fan.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed.stl
+       --fix-non-manifold
+       --report ${CMAKE_CURRENT_BINARY_DIR}/fan_fixed_report.json
+  LINES "non_manifold_edges: 0" "faces: 3")
 
-add_test(
-  NAME cli_fix_non_manifold_tetrahedron
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fixed.stl
-          --fix-non-manifold)
-set_tests_properties(cli_fix_non_manifold_tetrahedron PROPERTIES PASS_REGULAR_EXPRESSION
-  "vertices: 4;non_manifold_edges: 0")
+meshready_cli_test(cli_fix_non_manifold_tetrahedron
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_fixed.stl
+       --fix-non-manifold
+  LINES "vertices: 4" "non_manifold_edges: 0")
 
-add_test(
-  NAME cli_help_fix_non_manifold
-  COMMAND meshready --help)
-set_tests_properties(cli_help_fix_non_manifold PROPERTIES PASS_REGULAR_EXPRESSION "--fix-non-manifold")
+meshready_cli_test(cli_help_fix_non_manifold
+  ARGS --help
+  TEXT "--fix-non-manifold")
 
-add_test(
-  NAME cli_help_remove_small_components
-  COMMAND meshready --help)
-set_tests_properties(cli_help_remove_small_components PROPERTIES PASS_REGULAR_EXPRESSION "--remove-small-components")
+meshready_cli_test(cli_help_remove_small_components
+  ARGS --help
+  TEXT "--remove-small-components")
 
 add_test(
   NAME cli_atomic_bad_report_dir
@@ -213,22 +237,17 @@ add_test(
           --fill-holes 513)
 set_tests_properties(cli_fill_holes_too_large PROPERTIES WILL_FAIL TRUE)
 
-add_test(
-  NAME cli_fill_holes_max_accepted
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
-          -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_max.stl
-          --fill-holes 512)
-set_tests_properties(cli_fill_holes_max_accepted PROPERTIES PASS_REGULAR_EXPRESSION "holes_filled: 0")
+meshready_cli_test(cli_fill_holes_max_accepted
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/tetrahedron_max.stl
+       --fill-holes 512
+  LINES "holes_filled: 0")
 
-add_test(
-  NAME cli_double_ply_output
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_double.ply
-          --double)
-set_tests_properties(cli_double_ply_output PROPERTIES
-  PASS_REGULAR_EXPRESSION "output_format: ply_binary")
+meshready_cli_test(cli_double_ply_output
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/two_triangles.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/two_triangles_double.ply
+       --double
+  LINES "output_format: ply_binary_little_endian_double")
 
 # CLI error paths (P1-9). tests/cli_negative.cmake runs one scenario per
 # MODE and checks the exit code, the error text, and that no output file
@@ -246,39 +265,27 @@ function(meshready_cli_negative name mode output)
             -P ${CMAKE_SOURCE_DIR}/tests/cli_negative.cmake)
 endfunction()
 
-add_test(
-  NAME cli_weld_duplicates_seam
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_welded.ply
-          --weld-duplicates
-          --report ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_report.json)
-set_tests_properties(cli_weld_duplicates_seam PROPERTIES PASS_REGULAR_EXPRESSION
-  "duplicate_points_exact_groups: 2;weld_vertices_merged: 2;vertices: 4;components: 1")
+meshready_cli_test(cli_weld_duplicates_seam
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_welded.ply
+       --weld-duplicates
+       --report ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_report.json
+  LINES "duplicate_points_exact_groups: 2" "weld_vertices_merged: 2" "vertices: 4" "components: 1")
 
-add_test(
-  NAME cli_duplicate_diagnosis_without_weld
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_kept.ply)
-set_tests_properties(cli_duplicate_diagnosis_without_weld PROPERTIES
-  PASS_REGULAR_EXPRESSION
-  "duplicate_points_exact_vertices: 2;weld_duplicate_points: off;vertices: 6;components: 2")
+meshready_cli_test(cli_duplicate_diagnosis_without_weld
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_kept.ply
+  LINES "duplicate_points_exact_vertices: 2" "weld_duplicate_points: off" "vertices: 6" "components: 2")
 
-add_test(
-  NAME cli_weld_duplicates_exact_only
-  COMMAND meshready
-          ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
-          -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_exact.ply
-          --weld-duplicates 0)
-set_tests_properties(cli_weld_duplicates_exact_only PROPERTIES
-  PASS_REGULAR_EXPRESSION "weld_vertices_merged: 2;vertices: 4")
+meshready_cli_test(cli_weld_duplicates_exact_only
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/duplicate_points.ply
+       -o ${CMAKE_CURRENT_BINARY_DIR}/duplicate_points_exact.ply
+       --weld-duplicates 0
+  LINES "weld_vertices_merged: 2" "vertices: 4")
 
-add_test(
-  NAME cli_help_weld_duplicates
-  COMMAND meshready --help)
-set_tests_properties(cli_help_weld_duplicates PROPERTIES
-  PASS_REGULAR_EXPRESSION "--weld-duplicates")
+meshready_cli_test(cli_help_weld_duplicates
+  ARGS --help
+  TEXT "--weld-duplicates")
 
 meshready_cli_negative(cli_unknown_flag unknown_flag cli_unknown_flag_out.stl)
 meshready_cli_negative(cli_duplicate_ascii duplicate_ascii cli_duplicate_ascii_out.stl)

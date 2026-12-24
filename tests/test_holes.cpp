@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "repair_internal.hpp"
 #include "synthetic.hpp"
 
 #include "meshready/halfedge_mesh.hpp"
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -733,9 +735,9 @@ void test_rim_spike_kept_outside_filled_holes() {
     EXPECT_EQ(mesh.face_count(), faces_before + 1);
 }
 
-// A chain of four slivers fanned around one rim vertex: spike removal takes
-// three rounds and leaves the first sliver, so the patch must also refuse to
-// reuse the sliver's base edge as a diagonal.
+// A chain of four slivers fanned around one rim vertex. Each lies nearly flat
+// against the next, so none folds over its neighbor and all stay. The patch
+// must still fill the hole, without reusing a sliver's base edge as a diagonal.
 void test_hole_with_long_spike_chain_fills() {
     TriangleSoup soup = make_grid_hole_with_spike(nullptr);
     const int a = 2 * 7 + 2;
@@ -750,12 +752,271 @@ void test_hole_with_long_spike_chain_fills() {
     HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
     expect_loops(mesh, {12, 24});
     const RepairReport report = meshready::fill_small_holes(mesh, 32);
-    EXPECT_EQ(report.rim_spike_faces_removed, 3);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
     EXPECT_EQ(report.holes_filled, 1);
     expect_loops(mesh, {24});
     EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
     EXPECT_EQ(mesh.component_count(), 1);
     expect_consistent_orientation(mesh.to_soup());
+}
+
+// The flags must mark exactly the appended faces. Rim spike removal deletes
+// faces at the start of the pass, so a face count taken before filling would
+// leave the first new face unmarked.
+void test_added_face_flags_after_spike_removal() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_grid_hole_with_spike(nullptr), false);
+    const std::vector<std::array<int, 3>> before = mesh.to_soup().faces;
+    const RepairReport report = meshready::fill_small_holes(mesh, 32);
+    EXPECT_EQ(report.rim_spike_faces_removed, 1);
+    EXPECT_EQ(report.faces_added, 6);
+    const std::vector<unsigned char> flags = meshready::added_face_flags(mesh, report);
+    EXPECT_EQ(flags.size(), static_cast<std::size_t>(mesh.face_count()));
+    // The spike was the last input face and its tip the last vertex, so the
+    // surviving faces keep their indices and are exactly the unmarked ones.
+    const std::vector<std::array<int, 3>> after = mesh.to_soup().faces;
+    for (std::size_t face = 0; face < flags.size(); ++face) {
+        const bool existed = std::find(before.begin(), before.end(), after[face]) != before.end();
+        EXPECT_EQ(static_cast<int>(flags[face]), existed ? 0 : 1);
+    }
+}
+
+void test_added_face_flags_edge_cases() {
+    // No filling: a default report marks nothing. Empty mesh: no flags.
+    const HalfedgeMesh tetra = HalfedgeMesh::from_soup(make_tetrahedron(), false);
+    EXPECT(meshready::added_face_flags(tetra, RepairReport{}) == std::vector<unsigned char>(4, 0));
+    EXPECT(meshready::added_face_flags(HalfedgeMesh{}, RepairReport{}).empty());
+    // A report that cannot belong to the mesh is an error, not an overrun.
+    for (const int faces_added : {-1, 5}) {
+        RepairReport wrong;
+        wrong.faces_added = faces_added;
+        bool threw = false;
+        try {
+            (void)meshready::added_face_flags(tetra, wrong);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        EXPECT(threw);
+    }
+}
+
+// True when every triangle of `before` is still in `after`, by position.
+bool keeps_all_faces(const TriangleSoup& before, const TriangleSoup& after) {
+    const auto positions = [](const TriangleSoup& soup) {
+        std::vector<std::array<double, 9>> faces;
+        for (const std::array<int, 3>& face : soup.faces) {
+            std::array<double, 9> item{};
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                const Vec3& vertex = soup.vertices[static_cast<std::size_t>(face[corner])];
+                item[corner * 3] = vertex.x;
+                item[corner * 3 + 1] = vertex.y;
+                item[corner * 3 + 2] = vertex.z;
+            }
+            faces.push_back(item);
+        }
+        std::sort(faces.begin(), faces.end());
+        return faces;
+    };
+    const auto left = positions(before);
+    const auto right = positions(after);
+    return std::includes(right.begin(), right.end(), left.begin(), left.end());
+}
+
+void append_soup(TriangleSoup& soup, const TriangleSoup& extra, double offset_x) {
+    const int base = static_cast<int>(soup.vertices.size());
+    for (const Vec3& vertex : extra.vertices) {
+        soup.vertices.push_back(Vec3{vertex.x + offset_x, vertex.y, vertex.z});
+    }
+    for (const std::array<int, 3>& face : extra.faces) {
+        soup.faces.push_back({face[0] + base, face[1] + base, face[2] + base});
+    }
+}
+
+// Healthy geometry that an earlier, purely topological rule deleted: every
+// face of a small open island, and flat triangles on a hole rim.
+void test_healthy_rim_faces_are_kept() {
+    // A two-triangle square and a 3x1 strip, each beside a larger grid.
+    for (const int cells : {1, 3}) {
+        TriangleSoup soup = make_grid(6, 6, {});
+        append_soup(soup, make_grid(cells, 1, {}), 20);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        EXPECT_EQ(mesh.component_count(), 2);
+        const RepairReport report = meshready::fill_small_holes(mesh, 16);
+        EXPECT_EQ(report.rim_spike_faces_removed, 0);
+        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+        EXPECT_EQ(mesh.component_count(), 2);
+    }
+
+    // Two flat triangles in opposite corners of a 4x4-cell hole.
+    std::vector<CellSkip> skips;
+    for (int j = 2; j <= 5; ++j) {
+        for (int i = 2; i <= 5; ++i) {
+            const bool low = i == 5 && j == 2;
+            const bool high = i == 2 && j == 5;
+            skips.push_back({i, j, low ? 1 : (high ? 0 : 2)});
+        }
+    }
+    const TriangleSoup rim = make_grid(8, 8, skips);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(rim, false);
+    expect_loops(mesh, {14, 32});
+    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT(keeps_all_faces(rim, mesh.to_soup()));
+    expect_loops(mesh, {32});
+    expect_consistent_orientation(mesh.to_soup());
+}
+
+// make_grid_hole_with_spike with its spike turned to `degrees`: 0 continues
+// the surface below into the hole, 180 lies flat on top of it. `height` is
+// the distance of the tip from the base edge, whose length is 1.
+TriangleSoup make_spike_at_angle(double degrees, double height) {
+    int tip = 0;
+    TriangleSoup soup = make_grid_hole_with_spike(&tip);
+    const double angle = degrees * 3.14159265358979323846 / 180.0;
+    soup.vertices[static_cast<std::size_t>(tip)] =
+        Vec3{2.5, 2 + height * std::cos(angle), height * std::sin(angle)};
+    return soup;
+}
+
+void test_spike_fold_threshold() {
+    struct Case {
+        double degrees;
+        double height;
+        int removed;
+    };
+    const Case cases[] = {
+        {0, 0.4, 0},    {90, 0.4, 0},    {120, 0.4, 0},  {134, 0.4, 0},
+        {136, 0.4, 1},  {180, 0.4, 1},
+        {0, 0.01, 0},     // flat needle: stays
+        {170, 0.01, 1},   // folded needle: goes
+        {180, 1e-4, 0},   // too thin for its normal to be trusted: stays
+    };
+    for (const Case& item : cases) {
+        const TriangleSoup soup = make_spike_at_angle(item.degrees, item.height);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 16);
+        EXPECT_EQ(report.rim_spike_faces_removed, item.removed);
+        EXPECT_EQ(report.holes_filled, 1);
+        EXPECT_EQ(keeps_all_faces(soup, mesh.to_soup()), item.removed == 0);
+        EXPECT_EQ(mesh.face_count(),
+                  static_cast<int>(soup.faces.size()) - item.removed + report.faces_added);
+        expect_consistent_orientation(mesh.to_soup());
+    }
+}
+
+void test_folded_component_is_never_used_up() {
+    // Two triangles folded nearly flat onto each other: each folds over the
+    // other, and removing either would leave a scrap of the component.
+    TriangleSoup soup = make_grid(6, 6, {});
+    TriangleSoup book;
+    book.vertices = {{0, 0, 0}, {1, 0, 0}, {0.5, 1, 0}, {0.5, 0.9, 0.2}};
+    book.faces = {{0, 1, 2}, {1, 0, 3}};
+    append_soup(soup, book, 20);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {4, 24});
+    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+    EXPECT_EQ(mesh.component_count(), 2);
+}
+
+// Grid with a closed slit along (4,2)-(5,2)-(6,2): the vertex (5,2) is doubled,
+// so the slit is a four-edge loop with no area that cannot be triangulated.
+// Its lower lip carries a folded spike, the last face. When with_hole is set,
+// there is also a fillable 2x2-cell hole with its own spike, the face before.
+TriangleSoup make_grid_with_spiked_slit(bool with_hole) {
+    constexpr int kCells = 12;
+    const auto index_of = [](int i, int j) { return j * (kCells + 1) + i; };
+    std::vector<CellSkip> skips;
+    if (with_hole) {
+        skips = {{2, 6, 2}, {3, 6, 2}, {2, 7, 2}, {3, 7, 2}};
+    }
+    TriangleSoup soup = make_grid(kCells, kCells, skips);
+    const int middle = index_of(5, 2);
+    const int upper = static_cast<int>(soup.vertices.size());
+    soup.vertices.push_back(soup.vertices[static_cast<std::size_t>(middle)]);
+    for (std::array<int, 3>& face : soup.faces) {
+        const bool above = std::any_of(face.begin(), face.end(),
+                                       [&](int v) { return v < upper && v >= index_of(0, 3); });
+        for (int& vertex : face) {
+            if (above && vertex == middle) {
+                vertex = upper;
+            }
+        }
+    }
+    if (with_hole) {
+        soup.vertices.push_back(Vec3{2.5, 5.6, 0.3});
+        soup.faces.push_back({index_of(2, 6), index_of(3, 6), static_cast<int>(soup.vertices.size()) - 1});
+    }
+    soup.vertices.push_back(Vec3{5.5, 1.6, 0.3});
+    soup.faces.push_back({middle, index_of(6, 2), static_cast<int>(soup.vertices.size()) - 1});
+    return soup;
+}
+
+// Spikes belong to their hole: a skipped hole keeps them and does not count
+// them, and another hole in the same mesh is not affected.
+void test_skipped_hole_keeps_its_spikes() {
+    const TriangleSoup alone = make_grid_with_spiked_slit(false);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(alone, false);
+    expect_loops(mesh, {5, 48});
+    const RepairReport report = meshready::fill_small_holes(mesh, 16);
+    EXPECT(reason_is(report, 5, "cannot triangulate boundary"));
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT(mesh.to_soup().vertices == alone.vertices);
+    EXPECT(mesh.to_soup().faces == alone.faces);
+
+    const TriangleSoup both = make_grid_with_spiked_slit(true);
+    HalfedgeMesh mixed = HalfedgeMesh::from_soup(both, false);
+    expect_loops(mixed, {5, 9, 48});
+    const RepairReport mixed_report = meshready::fill_small_holes(mixed, 16);
+    EXPECT(reason_is(mixed_report, 5, "cannot triangulate boundary"));
+    EXPECT_EQ(mixed_report.rim_spike_faces_removed, 1);
+    EXPECT_EQ(mixed_report.holes_filled, 1);
+    EXPECT_EQ(mixed_report.faces_added, 6);
+    expect_loops(mixed, {5, 48});
+    EXPECT_EQ(mixed.face_count(), static_cast<int>(both.faces.size()) - 1 + 6);
+    // Only the filled hole's spike, the second to last face, is gone.
+    TriangleSoup expected = both;
+    expected.faces.erase(expected.faces.end() - 2);
+    EXPECT(keeps_all_faces(expected, mixed.to_soup()));
+}
+
+// fill_small_holes checks diagonals before it plans a patch, so it does not
+// produce one that fails to insert next to a spike. Hand one over directly.
+void test_failed_insertion_restores_spikes() {
+    const TriangleSoup soup = make_grid_with_spiked_slit(true);
+    const int faces = static_cast<int>(soup.faces.size());
+    const auto index_of = [](int i, int j) { return j * 13 + i; };
+    meshready::detail::HolePatch good;
+    good.spike_faces = {faces - 2};
+    good.triangles = {{index_of(2, 6), index_of(3, 6), index_of(2, 7)}};
+    meshready::detail::HolePatch bad;
+    bad.spike_faces = {faces - 1};
+    // The first triangle fits; the second reuses an interior edge.
+    bad.triangles = {{index_of(5, 2), index_of(6, 2), 169},
+                     {index_of(8, 8), index_of(9, 8), index_of(9, 9)}};
+
+    HalfedgeMesh only_bad = HalfedgeMesh::from_soup(soup, false);
+    EXPECT(meshready::detail::apply_hole_patches(only_bad, {bad}) == std::vector<bool>({false}));
+    EXPECT(only_bad.to_soup().vertices == soup.vertices);
+    EXPECT(only_bad.to_soup().faces == soup.faces);
+
+    HalfedgeMesh only_good = HalfedgeMesh::from_soup(soup, false);
+    EXPECT(meshready::detail::apply_hole_patches(only_good, {good}) == std::vector<bool>({true}));
+    EXPECT_EQ(only_good.face_count(), faces - 1 + 1);
+    for (const bool good_first : {true, false}) {
+        HalfedgeMesh both = HalfedgeMesh::from_soup(soup, false);
+        const std::vector<meshready::detail::HolePatch> patches =
+            good_first ? std::vector<meshready::detail::HolePatch>{good, bad}
+                       : std::vector<meshready::detail::HolePatch>{bad, good};
+        const std::vector<bool> applied = meshready::detail::apply_hole_patches(both, patches);
+        EXPECT(applied == std::vector<bool>({good_first, !good_first}));
+        both.validate_invariants();
+        // Exactly the result of the good patch alone.
+        EXPECT(both.to_soup().vertices == only_good.to_soup().vertices);
+        EXPECT(both.to_soup().faces == only_good.to_soup().faces);
+    }
 }
 
 int main() {
@@ -778,6 +1039,13 @@ int main() {
     test_hole_with_rim_spike_fills();
     test_rim_spike_kept_outside_filled_holes();
     test_hole_with_long_spike_chain_fills();
+    test_added_face_flags_after_spike_removal();
+    test_added_face_flags_edge_cases();
+    test_healthy_rim_faces_are_kept();
+    test_spike_fold_threshold();
+    test_folded_component_is_never_used_up();
+    test_skipped_hole_keeps_its_spikes();
+    test_failed_insertion_restores_spikes();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;
