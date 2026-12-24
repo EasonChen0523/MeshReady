@@ -2,6 +2,139 @@
 
 MeshReady is a command-line tool for repairing triangle meshes stored as STL or PLY. It is a general-purpose mesh repair utility. Dental intraoral scans are one example of the meshes it is meant to handle.
 
+## Quick start
+
+### Command line
+
+You need CMake 3.16 or newer and a C++17 compiler. There are no other dependencies.
+
+```bash
+git clone https://github.com/EasonChen0523/MeshReady.git
+cd MeshReady
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/meshready viewer/demo/before.ply -o repaired.ply --fill-holes 128 --report report.json
+```
+
+(Visual Studio generators put the program in `build/Release/` and need `cmake --build build --config Release`.)
+
+The input is a small synthetic patch with two holes. The output includes these lines:
+
+```text
+faces: 60
+boundary_loops: 1
+closed_shell: no
+holes_filled: 2
+faces_added: 3
+outer_boundaries_kept: 1
+```
+
+`closed_shell: no` is correct here: the patch is an open surface, and its outer edge is left open on purpose.
+
+Every repair is off unless you ask for it. To inspect a mesh, run the tool without repair flags; it prints the counts and writes an unrepaired copy. For a scan in millimetres, a full run looks like this:
+
+```bash
+./build/meshready scan.stl -o repaired.ply \
+  --weld-duplicates --remove-small-components 100 --fix-non-manifold \
+  --fill-holes 128 --mark-added --report report.json
+```
+
+The `100` is only an example: it deletes every separate piece with fewer than 100 faces. Read [Known limitations](#known-limitations) before using these flags on real data, and prefer `.ply` output.
+
+### Browser viewer (WebAssembly)
+
+Hosted: <https://easonchen0523.github.io/MeshReady/>. Files are read and repaired in the browser and are not uploaded.
+
+To run it locally, install and activate [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) 7.0.4 (`source emsdk_env.sh`), then:
+
+```bash
+./scripts/build_wasm.sh
+cd viewer && python3 -m http.server
+```
+
+Open <http://localhost:8000/>, then:
+
+1. Click **Try the demo** (or choose an STL or PLY file; see the [file-loading problem](#opening-a-file-in-the-viewer-can-fail) first).
+2. Read the counts under **Diagnosis**.
+3. Click **Repair**. Holes of up to 128 boundary edges are filled; the other repairs are under **Advanced options**.
+4. Drag the slider to compare before and after, then use **Download repaired PLY** and **Download report.json**.
+
+The demo goes from 57 to 60 faces and from 3 boundary loops to 1, the same as the command line.
+
+## Before and after
+
+These are the synthetic meshes used by the test suite, not scans. Run any row with `./build/meshready <input> -o out.ply <flags>`. The named test checks the main result of each row; the remaining counts were read from the tool's output for the same file.
+
+| Input | Flags | Before | After | Checked by |
+| --- | --- | --- | --- | --- |
+| `viewer/demo/before.ply`: patch with two holes | `--fill-holes 8` | 57 faces, 3 loops, 29 boundary edges | 60 faces, 1 loop, 22 boundary edges | `scripts/wasm_smoke.mjs` |
+| `data/synthetic/rim_spike.ply`: hole with a folded triangle on its rim | `--fill-holes 128` | 65 faces, 2 loops | 70 faces, 1 loop (1 spike removed, 6 faces added) | `scripts/wasm_smoke.mjs` |
+| `data/synthetic/ring_coarse_rim.ply`: 32-edge hole inside an 8-edge rim | `--fill-holes 128` | 40 faces, 2 loops | 70 faces, 1 loop (the 8-edge rim stays open) | `cli_fill_hole_longer_than_rim` |
+| `data/synthetic/duplicate_points.ply`: square split along a seam | `--weld-duplicates` | 6 vertices, 2 components | 4 vertices, 1 component | `cli_weld_duplicates_seam` |
+| `data/synthetic/coincident_tetrahedra.ply`: the same solid stored twice | `--weld-duplicates --fix-non-manifold` | 8 vertices, 8 faces, 2 components | 4 vertices, 4 faces, 1 component | `cli_weld_coincident_tetrahedra` |
+| `data/synthetic/nonmanifold_fan.stl`: three triangles on one edge | `--fix-non-manifold` | 5 vertices, 1 non-manifold edge, 1 component | 9 vertices, 0 non-manifold edges, 3 components | `cli_fix_non_manifold_reload` |
+| `data/synthetic/open_island.ply`: two separate open pieces | `--fill-holes 128` | 20 faces, 2 loops | unchanged: both loops are outer boundaries | `cli_fill_keeps_open_pieces` |
+
+The fan row shows what `--fix-non-manifold` does and does not do. It splits the shared edge so that each edge has at most two faces, which here leaves three loose triangles. It does not decide which faces belong together.
+
+![MeshReady viewer comparing the synthetic demo patch before and after repair](viewer/demo/screenshot.png)
+
+## Known limitations
+
+### The rim of a deep cup can be capped
+
+Hole filling decides from shape alone whether an opening is a hole or the intended edge of an open surface. If closing the largest opening would take at most a quarter of the area of the rest of the piece, the piece counts as closed and that opening is filled. A straight-sided cup with a flat bottom crosses that line at a depth of about 1.5 times its radius, so a deep open part can get a lid it should not have.
+
+Cups with a radius of 1 and a 24-edge rim, run with `--fill-holes 128`:
+
+| Depth | Result |
+| --- | --- |
+| 1.0 | rim kept open |
+| 1.4 | rim kept open |
+| 1.6 | rim capped with 22 faces |
+| 2.0 | rim capped with 22 faces |
+
+These cups were made for this table and are not in the test suite. The suite checks the same rule on open spheres, on both sides of the limit (`test_lone_loop_is_judged_by_its_opening`).
+
+The tool gives no warning when this happens, and it reports `closed_shell: yes`. The viewer behaves the same way at its default of 128. To avoid it, set the limit below the number of edges in the rim: `--fill-holes 23` leaves the cups above open. Holes with as many edges as the rim or more then stay open too. Use `--mark-added` to see which faces were added.
+
+### STL output undoes the non-manifold repair
+
+STL stores no shared vertices, so loading an STL joins points at equal positions. That rejoins the vertices `--fix-non-manifold` split. For `nonmanifold_fan.stl`:
+
+| Output | Non-manifold edges after repair | After loading the written file |
+| --- | --- | --- |
+| `.ply` | 0 | 0 |
+| `.stl` | 0 | 1 |
+
+With `.stl` output the tool prints a warning and reports `non_manifold_edges_on_reload`. **Write PLY to keep the fix**, and note that converting that PLY to STL later loses it again. Other programs that join equal positions, and `--weld-duplicates` on a later run, undo it as well.
+
+### The weld epsilon has no unit
+
+STL and PLY files do not say which unit they use. The default `--weld-duplicates` epsilon of `0.0001` is in file units and assumes millimetres, where it means 0.1 micrometres. In a file in metres it means 0.1 mm.
+
+The tool compares epsilon with the median edge length, which catches the worst case but does not detect the unit:
+
+| Median edge | Epsilon check | `--weld-duplicates` |
+| --- | --- | --- |
+| 0.05 mm, stored in millimetres (`0.05`) | `ok` | runs, merges nothing |
+| 0.05 mm, stored in metres (`0.00005`) | `too_large` | refuses and writes nothing |
+| 2 mm, stored in metres (`0.002`) | `ok` | runs, and **merges points up to 0.1 mm apart** |
+
+The first two rows are checked by `test_duplicates`; the third was measured for this table. For a file that is not in millimetres, pass an epsilon converted to its unit (`1e-7` for metres), or `0` to merge exact duplicates only. Welding also chains: points that are each within epsilon of the next all merge, even if the first and last are further apart.
+
+### Opening a file in the viewer can fail
+
+In Chromium, a file opened in the viewer can stay on "Parsing…" or show "Parsing stopped", and **Repair** may then run on the mesh that was loaded before it. The page can send the file to its parsing worker before that worker is ready, and the message is lost. Before you press **Repair**, check that the status line says "Loaded" with your file name. If it does not, use the command line. The command line is not affected.
+
+### Other limits
+
+- Hole patches use only the existing rim vertices. They are not refined or smoothed to follow the surrounding surface, so large patches can look flat.
+- Loops of more than 512 edges, and loops that touch non-manifold geometry, are never filled.
+- `closed_shell: yes` means no boundary loops and no non-manifold edges. The tool does not check for self-intersections or overlapping solids: the two coincident tetrahedra above report `yes` before repair.
+- Binary output stores float32 coordinates unless `--double` is set for PLY.
+- In-browser repair refuses files over 100 MB.
+
 ## MVP
 
 The repair pipeline runs in this order:
@@ -100,7 +233,7 @@ STL has no vertex indices. On load, corners that share an exact position are wel
 
 ## Viewer
 
-`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, vendored under `viewer/vendor/` (unmodified except one import path in `OrbitControls.js`) so the page loads no JavaScript from a third party; `viewer/index.html` also sets a Content-Security-Policy that only allows this page's own files. Mesh parsing is hand-written. The C++ tool does not link this library.
+`viewer/` is a static page that shows a mesh before and after repair in one area, with a slider between them and the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, vendored under `viewer/vendor/` (unmodified except one import path in `OrbitControls.js`) so the page loads no JavaScript from a third party; `viewer/index.html` also sets a Content-Security-Policy that only allows this page's own files. Mesh parsing is hand-written. The C++ tool does not link this library.
 
 Mesh files and the optional JSON report are read in the browser. They are not uploaded.
 
@@ -111,11 +244,11 @@ cd viewer
 python3 -m http.server
 ```
 
-Open the URL the server prints. Load demo shows a synthetic grid patch with two holes, the same patch after `--fill-holes 8 --mark-added`, and its JSON report. You can also drop or pick an STL or PLY file on each view, and drop a `--report` JSON file on the report panel.
+Open the URL the server prints. Try the demo loads a synthetic grid patch with two holes (`viewer/demo/before.ply`). `viewer/demo/after.ply` and `viewer/demo/report.json` are the command-line result for the same patch with `--fill-holes 8 --mark-added --ascii`. You can also drop or choose your own STL or PLY file. To compare files you already have, load an "after" mesh and a `--report` JSON file under Advanced options.
 
-Problem edges are colored in both views, with a legend in the toolbar: boundary/open edges (used by one triangle) are red, and non-manifold edges (shared by three or more triangles, or two triangles in the same direction) are pink/magenta, both depth-tested with vertex markers. Drawn segments are capped at 200,000 per kind (`kMaxProblemEdgeSegments` in C++, `MAX_PROBLEM_EDGE_SEGMENTS` in `viewer/js/parse.js`); the counts in the pane summaries and the report stay exact, and a truncated drawing is noted in the summary. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
+Problem edges are colored in both views, with a legend beside the mesh: boundary/open edges (used by one triangle) are red, and non-manifold edges (shared by three or more triangles, or two triangles in the same direction) are pink/magenta, both depth-tested with vertex markers. Drawn segments are capped at 200,000 per kind (`kMaxProblemEdgeSegments` in C++, `MAX_PROBLEM_EDGE_SEGMENTS` in `viewer/js/parse.js`); the counts in the pane summaries and the report stay exact, and a truncated drawing is noted in the summary. Added faces are the ones whose PLY `added` value is non-zero, drawn in a separate color. STL cannot carry that property. Wireframe, flat shading, and fit-to-view are toggles. The page is meant for desktop Chrome and Firefox.
 
-Repair runs on the Before mesh. Set the max hole boundary (default 128), optionally tick Weld duplicate points (merge vertices within the Weld epsilon, 0.0001 units unless you change it, before the other repairs; off by default because PLY seams duplicate vertices on purpose), Remove floating (keep only the largest component) and/or Fix non-manifold (split vertices along non-manifold edges before filling), and click Repair. The report panel shows a before/after health-check table (vertices, faces, boundary loops and edges, non-manifold edges, exact/near duplicate points, components, each with a pass/warn status) and a **Closed shell: yes/no** line. Closed shell means the output has faces, no boundary loops and no non-manifold edges; an open intraoral scan is expected to report "no", because the largest true boundary is preserved on purpose and is not by itself a defect, so remaining boundary rows read "open, expected" rather than as failures. The duplicate-point diagnosis of the input is always shown too. Unlike the CLI, where every repair pass is off unless its flag is set, the viewer always fills holes and always marks added faces; see "In-browser repair build" for the exact differences. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker, and Cancel repair stops it by terminating the worker and starting fresh on the next repair. Choose mesh on Before, After, and the report panel still loads files you already have. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
+Repair runs on the Before mesh. Set the max hole boundary (default 128), optionally tick Weld duplicate points (merge vertices within the Weld epsilon, 0.0001 units unless you change it, before the other repairs; off by default because PLY seams duplicate vertices on purpose), Remove floating (keep only the largest component) and/or Fix non-manifold (split vertices along non-manifold edges before filling), and click Repair. The report panel shows a before/after health-check table (vertices, faces, boundary loops and edges, non-manifold edges, exact/near duplicate points, components, each with a pass/warn status) and a **Closed shell: yes/no** line. Closed shell means the output has faces, no boundary loops and no non-manifold edges; an open intraoral scan is expected to report "no", because the largest true boundary is preserved on purpose and is not by itself a defect, so remaining boundary rows read "open, expected" rather than as failures. The duplicate-point diagnosis of the input is always shown too. Unlike the CLI, where every repair pass is off unless its flag is set, the viewer always fills holes and always marks added faces; see "In-browser repair build" for the exact differences. The result is shown in After with added faces highlighted, the report panel is filled, and the elapsed time is shown in milliseconds. Download repaired PLY and Download report.json save those two files. The work runs in a Web Worker, and Cancel repair stops it by terminating the worker and starting fresh on the next repair. If `viewer/wasm/meshready.js` is missing, the page says so and the manual viewer still works.
 
 `.github/workflows/pages.yml` builds that module and deploys `viewer/` on pushes to `main`. In the repository settings, set Pages → Build and deployment → Source to GitHub Actions before that workflow can publish.
 
@@ -143,8 +276,6 @@ The binding is `wasm/meshready_wasm.cpp`. It calls the core library: load the by
 When several checkboxes are ticked, the passes run in the CLI's order: weld duplicate points, remove floating, fix non-manifold, then fill holes.
 
 Repair is single-threaded. The worker keeps the page responsive while it runs. A synthetic grid of 116,281 vertices and 231,198 triangles, stored as binary STL with one small interior hole, repaired in about half a second in Node and in well under a second in a desktop browser, including drawing the result. Loading a file into Before parses it in a separate worker, so the page stays responsive, and building the on-screen buffers can pause the view briefly when the result arrives. Files over 100 MB ask for confirmation before loading, and in-browser repair refuses them outright with a clear error (use the command-line tool for those). The module can grow its memory up to 2 GB. Hole filling is cubic in the boundary length, so keep the max near 128 unless a hole is actually that long. The maximum accepted value is 512, and loops longer than that are skipped. A threshold large enough to cover a long outer boundary is much slower, and it can also close that boundary on a later run. The module needs a normal HTTP server; opening `index.html` as a `file://` URL does not load it.
-
-![MeshReady viewer with the synthetic before and after meshes](viewer/demo/screenshot.png)
 
 ## Data
 
