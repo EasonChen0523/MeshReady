@@ -49,7 +49,7 @@ cd build && ctest --output-on-failure
 
 Warnings are errors (`-Wall -Wextra -Werror` on GCC and Clang, `/W4 /WX` on MSVC).
 
-CI (`.github/workflows/build.yml`) builds and tests in Release, runs the same test suite under AddressSanitizer and UndefinedBehaviorSanitizer, and builds the WebAssembly module and runs its smoke test. GitHub Actions are pinned by commit SHA. A libFuzzer target for the STL/PLY parsers is available behind `-DMESHREADY_FUZZ=ON` (Clang only; see `fuzz/README.md`); it is not built by default and CI does not run it yet. Coverage reporting is deferred for now.
+CI (`.github/workflows/build.yml`) builds and tests in Release, runs the same test suite under AddressSanitizer and UndefinedBehaviorSanitizer, and builds the WebAssembly module and runs its smoke test and the viewer's. The actions named in the workflows are pinned by commit SHA. A libFuzzer target for the STL/PLY parsers is available behind `-DMESHREADY_FUZZ=ON` (Clang only; see `fuzz/README.md`); it is not built by default and CI does not run it yet. Coverage reporting is deferred for now.
 
 ## Usage
 

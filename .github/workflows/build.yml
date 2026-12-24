@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -21,14 +21,35 @@ jobs:
         working-directory: build
         run: ctest --output-on-failure
 
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # RelWithDebInfo keeps line numbers in the reports.
+      # -fno-sanitize-recover makes undefined behavior fail the test instead
+      # of only printing a message.
+      - name: Configure
+        run: >-
+          cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+
+      - name: Build
+        run: cmake --build build-sanitize --parallel
+
+      - name: Test
+        working-directory: build-sanitize
+        run: ctest --output-on-failure
+
   wasm:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Emscripten
-        uses: emscripten-core/setup-emsdk@v16
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
           version: 7.0.4
           actions-cache-folder: emsdk-cache
@@ -38,3 +59,6 @@ jobs:
 
       - name: Smoke test
         run: node scripts/wasm_smoke.mjs viewer/wasm/meshready.js
+
+      - name: Viewer smoke test
+        run: node scripts/viewer_smoke.mjs

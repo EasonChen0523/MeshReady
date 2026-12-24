@@ -203,6 +203,12 @@ meshready_cli_test(cli_fix_non_manifold_fan
   LINES "non_manifold_edges: 0" "faces: 3")
 
 add_test(
+  NAME workflow_actions_pinned
+  COMMAND ${CMAKE_COMMAND}
+          -DROOT=${CMAKE_SOURCE_DIR}
+          -P ${CMAKE_SOURCE_DIR}/tests/workflow_actions_pinned.cmake)
+
+add_test(
   NAME cli_fix_non_manifold_reload
   COMMAND ${CMAKE_COMMAND}
           -DPROG=$<TARGET_FILE:meshready>
