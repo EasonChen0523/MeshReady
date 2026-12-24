@@ -44,9 +44,18 @@ If that search does not produce n - 2 triangles, the hole is filled with a fan f
 
 ## Rim spikes
 
-Scanner noise often leaves a dangling sliver triangle on a hole rim: one corner is a rim vertex with no other face, and the triangle hangs off the surface by its opposite edge, usually folded back over it. A patch built against such a sliver either reuses the sliver's base edge (and cannot be inserted, so the whole hole was skipped as `could not insert patch`) or folds along it.
+Scanner noise often leaves a triangle on a hole rim that is folded back over the surface: one corner is a rim vertex with no other face, and the triangle hangs off the surface by its opposite edge. A patch built against such a spike folds along it.
 
-When the mesh has two or more boundary loops, the pass first removes these slivers from the rims of loops it is going to fill: loops that are not the largest, have more than three edges, fit `max_boundary_edges` and touch no non-manifold edge or vertex. Each removal shortens its loop by one edge. Chained slivers are removed in up to three rounds; the tip vertices they leave unused are dropped, and other unused vertices are kept. The count is reported as `rim_spike_faces_removed`. The largest loop, a lone loop and a three-edge loop are never touched, so an open surface's outer boundary and an isolated triangle keep their faces.
+When the mesh has two or more boundary loops, a hole that is filled loses these spikes first. A rim face is removed only when all of these hold:
+
+- One of its corners has no other face, and it hangs off the surface by the opposite edge.
+- It folds sharply back over the face across that edge: their normals differ by more than 135 degrees, which leaves less than 45 degrees between the faces. A flat continuation is 0 degrees and a face lying on top of its neighbor is 180. The limit sits above the sharpest edges of ordinary solids (cube 90, regular tetrahedron 109.5, equilateral prism 120).
+- Both normals can be trusted. A triangle whose height is under 1/1000 of its longest edge is kept, because rounding alone can flip its normal.
+- The face it hangs from has another face attached, so a separate component never loses its last faces.
+
+Flat faces stay, including needle-thin slivers. So does a fan of slivers that each lie nearly flat against the next one; the patch is built around them. Each removal shortens the loop by one edge, down to three, and drops the tip vertex. Other unused vertices are kept.
+
+Removal belongs to the hole. If the hole is then skipped, or its patch cannot be inserted, its spikes stay in the mesh, and `rim_spike_faces_removed` counts only faces that were really deleted. The largest loop, a lone loop, a three-edge loop and loops over the threshold are never touched.
 
 As a second guard, with two or more loops a patch triangle may not use an edge the mesh already has as a diagonal, since `add_triangle()` would reject it.
 

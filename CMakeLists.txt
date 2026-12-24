@@ -45,6 +45,8 @@ endfunction()
 meshready_test(test_topology tests/test_topology.cpp)
 meshready_test(test_io tests/test_io.cpp)
 meshready_test(test_holes tests/test_holes.cpp)
+# For repair_internal.hpp: the patch rollback cannot be reached from outside.
+target_include_directories(test_holes PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 # Run the CLI and require exit code 0 and all of the expected output: LINES
 # are whole stdout lines, TEXT are substrings. See tests/cli_expect.cmake.
@@ -133,7 +135,7 @@ meshready_cli_test(cli_mark_added_demo
 # Rim spike removal deletes faces before filling adds any. The flags must
 # still mark exactly the added faces, and the run must not fail when more
 # faces were removed than added.
-foreach(fixture rim_spike open_island)
+foreach(fixture rim_spike three_rim_spikes open_island)
   add_test(
     NAME cli_mark_added_${fixture}
     COMMAND ${CMAKE_COMMAND}

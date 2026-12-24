@@ -25,8 +25,9 @@ struct RepairReport {
     int holes_skipped = 0;
     int faces_added = 0;
     int vertices_added = 0;
-    // Dangling sliver triangles removed from hole rims before filling (see
-    // fill_small_holes).
+    // Folded rim faces deleted from holes that were filled (see
+    // fill_small_holes). A hole that stays open keeps its faces and does not
+    // count here.
     int rim_spike_faces_removed = 0;
     // True when the largest boundary loop is still present in the mesh
     // after repair. Despite the name, this does not necessarily mean the
@@ -121,15 +122,16 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // being reported as degenerate. Loops that touch a non-manifold edge or
 // vertex are skipped.
 //
-// Before filling, when there are two or more loops, dangling sliver
-// triangles on the rims of loops that will be filled are removed: a face
-// whose corner on the rim has no other incident face and which hangs off the
-// surface by its opposite edge. Scanner noise leaves these at hole rims, and
-// a patch built against one either cannot be inserted or folds along it.
-// Each removal shortens its loop by one edge; chained spikes are removed in
-// up to three rounds. The tip vertices they leave unused are dropped. The
-// count is rim_spike_faces_removed. The largest loop, loops longer than
-// max_boundary_edges, three-edge loops and lone loops are not touched.
+// With two or more loops, folded rim spikes are removed from each hole that is
+// filled: a face with a rim corner no other face uses, whose normal differs by
+// more than 135 degrees from the face it hangs from. Faces that are flat, or
+// bent less than that, stay, however thin they are. So does a triangle too thin
+// for its normal to be trusted (height under 1/1000 of its longest edge), and
+// a face whose neighbor has no other face attached, so a component is never
+// used up. Each removal shortens the loop by one edge, down to three, and the
+// unused tip vertex is dropped. The count is rim_spike_faces_removed. If the
+// hole is then skipped or its patch cannot be inserted, its spikes stay. The
+// largest loop and lone loops are not touched.
 //
 // With two or more loops, a patch triangle may not use an edge the mesh
 // already has as a diagonal; such a patch could not be inserted.

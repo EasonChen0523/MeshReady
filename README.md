@@ -69,7 +69,7 @@ Duplicate points are always diagnosed, whether or not they are welded: the CLI p
 
 `--weld-duplicates [epsilon]` merges vertices that share a position or lie within `epsilon` mesh units of each other, before the other repairs, and drops faces the weld collapses. The epsilon defaults to `0.0001` (0.1 micrometres if the mesh is in millimetres, as intraoral scans normally are: far below scan accuracy, above float32 quantization at scan coordinates); `0` merges exact duplicates only, and a larger value such as `0.001` also closes small scanner-stitching gaps. Each cluster keeps its lowest-index vertex position. Welding is off by default because duplicated vertices are sometimes intentional: a PLY seam keeps two vertices at one position for UV or normal splits, and welding destroys that split. Only weld when the duplicates are scan noise.
 
-`--fill-holes` is off by default. `128` fills holes of up to 128 boundary edges and leaves longer boundaries unchanged. Before filling, dangling sliver triangles on the rims of holes that will be filled are removed (reported as `rim_spike_faces_removed`); see `docs/hole-filling.md`.
+`--fill-holes` is off by default. `128` fills holes of up to 128 boundary edges and leaves longer boundaries unchanged. Rim faces folded sharply back over their neighbor (more than 135 degrees between normals) are removed from the holes that get filled, and reported as `rim_spike_faces_removed`; flat slivers stay; see `docs/hole-filling.md`.
 
 `--remove-small-components <n>` removes every connected component with fewer than `n` faces. `1` or less removes nothing. With `--keep-largest` it keeps only the largest component instead (ties go to the lowest face index) and the `<n>` value is ignored. Removal runs before hole filling.
 
