@@ -142,6 +142,7 @@ input[type="number"] {
     font-size: 15px;
 }
 
+#weld-epsilon { width: 8.5em; }
 input[type="number"]:focus-visible {
     border-color: var(--accent);
     outline: none;

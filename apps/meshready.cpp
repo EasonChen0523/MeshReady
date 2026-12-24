@@ -45,7 +45,12 @@ void print_usage(std::ostream& out) {
            "                                   before the other repairs. The\n"
            "                                   optional epsilon defaults to\n"
            "                                   0.0001; 0 merges exact duplicates\n"
-           "                                   only. Faces collapsed by the\n"
+           "                                   only. An epsilon above half the\n"
+           "                                   median edge length is refused,\n"
+           "                                   and above a tenth of it the tool\n"
+           "                                   warns: the mesh is then probably\n"
+           "                                   in another unit than expected.\n"
+           "                                   Faces collapsed by the\n"
            "                                   weld are dropped, and so are\n"
            "                                   repeated faces (same vertices,\n"
            "                                   same facing). Opposite-facing\n"
@@ -441,6 +446,18 @@ int run(int argc, char** argv) {
     // already welded on load; PLY seams show up here.
     const meshready::DuplicatePointDiagnosis diagnosis =
         meshready::diagnose_duplicate_points(mesh, weld_epsilon);
+    // Welding refuses an epsilon that is TooLarge, so with welding on only
+    // Large gets past weld_duplicate_points.
+    if (diagnosis.epsilon_check == meshready::EpsilonCheck::Large ||
+        (diagnosis.epsilon_check == meshready::EpsilonCheck::TooLarge && !weld_duplicates)) {
+        std::cerr << "meshready: warning: the duplicate-point epsilon ("
+                  << format_epsilon(diagnosis.epsilon)
+                  << ") is large next to the median edge length ("
+                  << format_epsilon(diagnosis.median_edge_length)
+                  << "), so near duplicates can be ordinary neighboring vertices"
+                  << (weld_duplicates ? " and welding can remove real detail" : "")
+                  << "; check the unit of the mesh\n";
+    }
     // Before side of the report checklist, captured before any pass runs.
     const meshready::MeshStats input_stats = mesh.stats();
     // Repairs run in order: weld duplicate points, remove small components,
@@ -486,6 +503,9 @@ int run(int argc, char** argv) {
     std::cout << "closed_shell: " << (meshready::is_closed_shell(stats) ? "yes" : "no") << "\n";
     std::cout << "degenerate_faces_skipped: " << mesh.skipped_degenerate_face_count() << "\n";
     std::cout << "duplicate_points_epsilon: " << format_epsilon(diagnosis.epsilon) << "\n";
+    std::cout << "duplicate_points_epsilon_check: "
+              << meshready::to_string(diagnosis.epsilon_check) << "\n";
+    std::cout << "median_edge_length: " << format_epsilon(diagnosis.median_edge_length) << "\n";
     std::cout << "duplicate_points_exact_groups: " << diagnosis.exact_duplicate_groups << "\n";
     std::cout << "duplicate_points_exact_vertices: " << diagnosis.exact_duplicate_vertices
               << "\n";

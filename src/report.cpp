@@ -126,7 +126,10 @@ std::string stats_report_json(const StatsReport& report) {
     out << "      \"near_duplicate_groups\": " << report.diagnosis.near_duplicate_groups
         << ",\n";
     out << "      \"near_duplicate_vertices\": " << report.diagnosis.near_duplicate_vertices
-        << "\n";
+        << ",\n";
+    out << "      \"median_edge_length\": " << format_double(report.diagnosis.median_edge_length)
+        << ",\n";
+    out << "      \"epsilon_check\": \"" << to_string(report.diagnosis.epsilon_check) << "\"\n";
     out << "    }\n";
     out << "  },\n";
     out << "  \"repairs\": {\n";

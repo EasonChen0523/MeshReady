@@ -504,6 +504,23 @@ function resultStatus(key, afterValue, data) {
     }
 }
 
+// "ok", "large" or "too_large"; reports from before the check have none.
+function epsilonCheck(data) {
+    const diagnosis = data && data.diagnosis && data.diagnosis.duplicate_points;
+    return (diagnosis && diagnosis.epsilon_check) || "ok";
+}
+
+function epsilonWarning(reportJson) {
+    const data = JSON.parse(reportJson);
+    if (epsilonCheck(data) === "ok") {
+        return "";
+    }
+    const { epsilon, median_edge_length: median } = data.diagnosis.duplicate_points;
+    return ` Note: the weld epsilon (${epsilon}) is large next to the median edge length ` +
+        `(${Number(median.toPrecision(3))}), so near duplicates can be ordinary neighboring points. ` +
+        "Check the unit of the file, or lower the epsilon in Advanced options.";
+}
+
 function duplicateCount(side, key) {
     const duplicates = side && side.duplicate_points;
     return duplicates && Number.isFinite(duplicates[key]) ? duplicates[key] : NaN;
@@ -544,9 +561,12 @@ function renderChecklist(data) {
     const outerKept = fillReport && Number.isFinite(fillReport.outer_boundaries_kept)
         ? fillReport.outer_boundaries_kept : 1;
     const holesOf = (side) => Math.max((side.boundary_loops || 0) - outerKept, 0);
+    // With an epsilon too large for the mesh, near duplicates are ordinary
+    // neighbors and not a problem that is left.
+    const nearIsReliable = epsilonCheck(data) !== "too_large";
     const remaining = holesOf(after) + Math.max((after.components || 1) - 1, 0) +
         (duplicateCount(after, "exact_duplicate_vertices") || 0) +
-        (duplicateCount(after, "near_duplicate_vertices") || 0) +
+        (nearIsReliable ? duplicateCount(after, "near_duplicate_vertices") || 0 : 0) +
         (after.non_manifold_edges || 0);
     const badgeRow = document.createElement("p");
     badgeRow.className = "verdict";
@@ -606,9 +626,11 @@ function renderChecklist(data) {
             icon: "duplicates", label: "Duplicates near",
             value: ba(duplicateCount(before, "near_duplicate_vertices"),
                 duplicateCount(after, "near_duplicate_vertices")),
-            status: resultStatus("near_duplicate_vertices",
-                duplicateCount(after, "near_duplicate_vertices"), data),
-            tooltip: "Extra vertices a weld at the report epsilon would merge, before -> after.",
+            status: nearIsReliable ? resultStatus("near_duplicate_vertices",
+                duplicateCount(after, "near_duplicate_vertices"), data) : "info",
+            tooltip: nearIsReliable
+                ? "Extra vertices a weld at the report epsilon would merge, before -> after."
+                : "Not meaningful: the epsilon is too large for this mesh, so this counts ordinary neighbors.",
         }),
         checkCard({
             icon: "nonManifold", label: "Non-manifold",
@@ -688,6 +710,8 @@ function showReport(text, filename, extras = null) {
             ["near_duplicate_groups", "Duplicate points (near groups)"],
             ["near_duplicate_vertices", "Duplicate points (near vertices)"],
             ["epsilon", "Duplicate-point epsilon"],
+            ["epsilon_check", "Epsilon check"],
+            ["median_edge_length", "Median edge length"],
         ]) {
             if (diagnosis[key] !== undefined) {
                 addRow(list, label, String(diagnosis[key]));
@@ -1045,6 +1069,16 @@ function callWorker(message, transfer) {
     });
 }
 
+function readWeldEpsilon() {
+    // A number input reports text it cannot parse as "".
+    const value = document.querySelector("#weld-epsilon").value.trim();
+    const parsed = Number(value);
+    if (value === "" || !Number.isFinite(parsed) || parsed < 0) {
+        throw new Error("Weld epsilon must be a number, 0 or greater.");
+    }
+    return parsed;
+}
+
 function readMaxEdges() {
     const value = document.querySelector("#max-edges").value.trim();
     if (!/^\d+$/.test(value)) {
@@ -1204,8 +1238,10 @@ async function runRepair() {
         return;
     }
     let maxBoundaryEdges;
+    let weldEpsilon;
     try {
         maxBoundaryEdges = readMaxEdges();
+        weldEpsilon = readWeldEpsilon();
     } catch (error) {
         setStatus(error.message, true);
         return;
@@ -1228,6 +1264,7 @@ async function runRepair() {
             filename,
             maxBoundaryEdges,
             weldDuplicates,
+            weldEpsilon,
             removeFloating,
             fixNonManifold,
         }, [copy]);
@@ -1274,7 +1311,7 @@ async function runRepair() {
         if (result.displayError) {
             setStatus(`Repaired in ${ms} ms, but the result could not be shown. ${result.displayError}`, true);
         } else if (reported) {
-            setStatus(`Repaired ${filename} in ${ms} ms. Drag the slider to compare; downloads are in step 4.`);
+            setStatus(`Repaired ${filename} in ${ms} ms. Drag the slider to compare; downloads are in step 4.${epsilonWarning(result.reportJson)}`);
         }
     } catch (error) {
         setStatus(error.message || "Repair failed.", true);

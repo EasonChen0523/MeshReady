@@ -45,6 +45,10 @@ endfunction()
 meshready_test(test_topology tests/test_topology.cpp)
 meshready_test(test_io tests/test_io.cpp)
 meshready_test(test_holes tests/test_holes.cpp)
+meshready_test(test_duplicates tests/test_duplicates.cpp)
+# Takes well under a second; comparing the points pairwise takes minutes.
+meshready_test(test_duplicates_dense tests/test_duplicates_dense.cpp)
+set_tests_properties(test_duplicates_dense PROPERTIES TIMEOUT 30)
 # For repair_internal.hpp: the patch rollback cannot be reached from outside.
 target_include_directories(test_holes PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
@@ -342,6 +346,12 @@ meshready_cli_negative(cli_nonexistent_input nonexistent_input cli_nonexistent_o
 meshready_cli_negative(cli_bad_output_extension bad_output_extension cli_bad_extension_out.obj)
 meshready_cli_negative(cli_version version cli_version_unused.stl)
 meshready_cli_negative(cli_duplicate_weld duplicate_weld cli_duplicate_weld_out.ply)
+meshready_cli_negative(cli_weld_epsilon_too_large weld_epsilon_too_large cli_weld_too_large_out.ply)
+meshready_cli_test(cli_weld_epsilon_warning
+  ARGS ${CMAKE_SOURCE_DIR}/data/synthetic/tetrahedron.stl
+       -o ${CMAKE_CURRENT_BINARY_DIR}/weld_epsilon_warning.ply
+       --weld-duplicates 0.3
+  LINES "duplicate_points_epsilon_check: large" "vertices: 4" "faces: 4")
 meshready_cli_negative(cli_weld_negative_epsilon weld_negative_epsilon cli_weld_negative_out.ply)
 
 # Optional libFuzzer target for the mesh parsers (see fuzz/README.md). Off

@@ -78,8 +78,8 @@ const imported = await import(pathToFileURL(path.join(staging, "meshready.js")).
 assert(typeof imported.default === "function", "meshready.js did not default-export a factory");
 const ready = await imported.default();
 
-function repair(bytes, filename, maxBoundaryEdges, removeFloating = false, fixNonManifold = false, weldDuplicates = false) {
-    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating, fixNonManifold, weldDuplicates);
+function repair(bytes, filename, maxBoundaryEdges, removeFloating = false, fixNonManifold = false, weldDuplicates = false, weldEpsilon = 0.0001) {
+    const result = ready.repairMesh(bytes, filename, maxBoundaryEdges, removeFloating, fixNonManifold, weldDuplicates, weldEpsilon);
     assert(result && typeof result.ok === "boolean", "repairMesh returned no result");
     return result;
 }
@@ -372,6 +372,44 @@ assert(coincidentWeld.opposite_face_pairs_kept === 0, JSON.stringify(coincidentW
 assert(coincidentReport.faces === 4 && coincidentReport.components === 1 && coincidentReport.closed_shell,
     `coincident tetrahedra: ${coincidentReport.faces} faces, ${coincidentReport.components} components`);
 assert(addedFlags(coincident.ply).every((flag) => flag === 0), "coincident weld marked faces added");
+
+// A grid with 0.05 mm spacing stored in metres: the default epsilon is twice
+// the spacing. Welding must refuse instead of collapsing the grid to a point,
+// and work with an epsilon that fits.
+function metresGridPly() {
+    const side = 41;
+    const vertices = [];
+    const faces = [];
+    for (let y = 0; y < side; y += 1) {
+        for (let x = 0; x < side; x += 1) {
+            vertices.push(`${x * 5e-5} ${y * 5e-5} 0`);
+            if (x + 1 < side && y + 1 < side) {
+                const a = y * side + x;
+                faces.push(`3 ${a} ${a + 1} ${a + side + 1}`, `3 ${a} ${a + side + 1} ${a + side}`);
+            }
+        }
+    }
+    return new TextEncoder().encode(["ply", "format ascii 1.0", `element vertex ${vertices.length}`,
+        "property double x", "property double y", "property double z", `element face ${faces.length}`,
+        "property list uchar int vertex_indices", "end_header", ...vertices, ...faces, ""].join("\n"));
+}
+const metresRefused = repair(metresGridPly(), "metres.ply", 0, false, false, true);
+assert(metresRefused.ok === false && /too large for this mesh/.test(metresRefused.error),
+    `metres grid was not refused: ${metresRefused.error}`);
+const metresKept = repair(metresGridPly(), "metres.ply", 0);
+assert(metresKept.ok, metresKept.error);
+assert(JSON.parse(metresKept.reportJson).diagnosis.duplicate_points.epsilon_check === "too_large",
+    "metres grid epsilon check");
+const metresWelded = repair(metresGridPly(), "metres.ply", 0, false, false, true, 1e-6);
+assert(metresWelded.ok, metresWelded.error);
+const metresReport = JSON.parse(metresWelded.reportJson);
+assert(metresReport.vertices === 1681 && metresReport.faces === 3200,
+    `metres grid ${metresReport.vertices} vertices, ${metresReport.faces} faces`);
+assert(metresReport.diagnosis.duplicate_points.epsilon_check === "ok", "metres grid small epsilon check");
+assert(metresReport.repairs.weld_duplicate_points.epsilon === 1e-6, "weld epsilon was not passed on");
+assert(metresReport.checklist.after.duplicate_points.epsilon === 1e-6, "checklist epsilon");
+assert(repair(before, "before.ply", 8, false, false, true, -1).ok === false, "negative epsilon was accepted");
+assert(repair(before, "before.ply", 8, false, false, true, NaN).ok === false, "NaN epsilon was accepted");
 
 const triangle = repair(triangleStl(), "triangle.stl", 32);
 assert(triangle.ok, triangle.error || "triangle repair failed");
