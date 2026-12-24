@@ -1,5 +1,5 @@
-import * as THREE from "three";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import * as THREE from "../vendor/three.module.js";
+import { OrbitControls } from "../vendor/controls/OrbitControls.js";
 
 // Eye-comfort themes matching styles.css: soft backgrounds (no pure
 // black/white glare) and desaturated problem-edge colours that stay

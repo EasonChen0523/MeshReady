@@ -16,19 +16,12 @@
   <!--
     three.js 0.187.0 (MIT) is vendored in viewer/vendor/ for rendering and
     orbit controls only, so the page loads no JavaScript from a third party.
-    The vendored files are the unmodified r187 builds; to update, download
-    the same two files from the three.js r187 release and replace them,
-    then re-check their sizes and hashes against the release.
+    The vendored files are the r187 builds, unmodified except that
+    OrbitControls.js imports '../three.module.js' instead of 'three', so the
+    page needs no import map. To update, download the same files from the
+    three.js release, re-check their sizes and hashes, and redo that edit.
     https://github.com/mrdoob/three.js/blob/r187/LICENSE
   -->
-  <script type="importmap">
-  {
-    "imports": {
-      "three": "./vendor/three.module.js",
-      "three/addons/": "./vendor/"
-    }
-  }
-  </script>
 </head>
 <body>
   <header>

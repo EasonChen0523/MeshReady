@@ -90,7 +90,7 @@ STL has no vertex indices. On load, corners that share an exact position are wel
 
 ## Viewer
 
-`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, vendored unmodified under `viewer/vendor/` so the page loads no JavaScript from a third party; `viewer/index.html` also sets a Content-Security-Policy that only allows this page's own files. Mesh parsing is hand-written. The C++ tool does not link this library.
+`viewer/` is a static page that shows a mesh before and after repair, with the cameras linked. It uses [three.js](https://github.com/mrdoob/three.js) 0.187.0 (MIT) for rendering and orbit controls, vendored under `viewer/vendor/` (unmodified except one import path in `OrbitControls.js`) so the page loads no JavaScript from a third party; `viewer/index.html` also sets a Content-Security-Policy that only allows this page's own files. Mesh parsing is hand-written. The C++ tool does not link this library.
 
 Mesh files and the optional JSON report are read in the browser. They are not uploaded.
 

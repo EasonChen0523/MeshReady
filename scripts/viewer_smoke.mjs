@@ -1,6 +1,6 @@
 // Static checks for the viewer wiring that needs no browser: the shared
 // 100 MB limit, the parse worker round-trip on the synthetic demo, the
-// vendored three.js files, and the same-origin import map + CSP.
+// vendored three.js files, and the relative three.js imports + CSP.
 // Usage: node scripts/viewer_smoke.mjs
 
 import { readFileSync, existsSync } from "node:fs";
@@ -24,8 +24,7 @@ assert(MAX_MESH_BYTES === 100 * 1024 * 1024, `MAX_MESH_BYTES is ${MAX_MESH_BYTES
 const indexHtml = readFileSync(path.join(viewer, "index.html"), "utf-8");
 assert(!indexHtml.includes("cdn.jsdelivr.net"), "index.html still loads three.js from a CDN");
 assert(!indexHtml.includes("https://cdn"), "index.html still references a CDN");
-assert(indexHtml.includes('"three": "./vendor/three.module.js"'), "import map does not point at vendored three.js");
-assert(indexHtml.includes('"three/addons/": "./vendor/"'), "import map does not point at vendored addons");
+assert(!indexHtml.includes("importmap"), "index.html has an import map; imports are relative");
 assert(indexHtml.includes('http-equiv="Content-Security-Policy"'), "index.html has no CSP");
 assert(indexHtml.includes("default-src 'self'"), "CSP does not restrict to self");
 assert(indexHtml.includes('id="cancel-repair"'), "index.html has no cancel button");
@@ -106,7 +105,17 @@ for (const vendored of ["vendor/three.module.js", "vendor/controls/OrbitControls
     assert(readFileSync(file).length > 1000, `${vendored} looks empty`);
 }
 const orbitControls = readFileSync(path.join(viewer, "vendor/controls/OrbitControls.js"), "utf-8");
-assert(orbitControls.includes("from 'three'"), "vendored OrbitControls does not import 'three'");
+assert(orbitControls.includes("from '../three.module.js'"), "vendored OrbitControls does not import ../three.module.js");
+// Without an import map, a bare "three" specifier would stop the page.
+for (const file of ["js/main.js", "js/view.js", "vendor/controls/OrbitControls.js"]) {
+    const source = readFileSync(path.join(viewer, file), "utf-8");
+    const specifiers = [...source.matchAll(/^(?:import\b[^;]*?|\} )from\s+["']([^"']+)["'];/gm)].map((match) => match[1]);
+    assert(specifiers.length > 0, `${file}: no imports found`);
+    for (const specifier of specifiers) {
+        assert(specifier.startsWith("."), `${file} imports bare specifier ${specifier}`);
+        readFileSync(path.resolve(path.dirname(path.join(viewer, file)), specifier));
+    }
+}
 
 // Parse the synthetic demo through the real parse worker, as the page
 // does, and check the boundary count matches the known demo shape.
