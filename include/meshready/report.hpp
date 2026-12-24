@@ -36,6 +36,10 @@ struct StatsReport {
     RepairReport remove_small_components;
     bool fix_non_manifold_applied = false;
     RepairReport fix_non_manifold;
+    // Non-manifold edges found when the written file is loaded again. Set
+    // only when vertices were split and the output is STL, where loading
+    // joins them again; -1 otherwise, and then left out of the report.
+    int non_manifold_edges_on_reload = -1;
 };
 
 // Hand-written JSON text. write_stats_report stores these exact bytes.
