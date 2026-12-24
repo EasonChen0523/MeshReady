@@ -354,20 +354,55 @@ meshready_cli_test(cli_weld_epsilon_warning
   LINES "duplicate_points_epsilon_check: large" "vertices: 4" "faces: 4")
 meshready_cli_negative(cli_weld_negative_epsilon weld_negative_epsilon cli_weld_negative_out.ply)
 
-# Optional libFuzzer target for the mesh parsers (see fuzz/README.md). Off
-# by default; requires Clang. The core library is instrumented too, so the
+# Seeded property tests over random, degenerate, truncated and corrupted input
+# (see fuzz/README.md). TIMEOUT turns a hang into a failure; the input is then
+# in fuzz_cases/<group>_last.*.
+set(fuzz_cases ${CMAKE_CURRENT_BINARY_DIR}/fuzz_cases)
+file(MAKE_DIRECTORY ${fuzz_cases})
+add_executable(test_fuzz tests/test_fuzz.cpp)
+target_link_libraries(test_fuzz PRIVATE meshready_core)
+meshready_warnings(test_fuzz)
+foreach(group topology zero_area extreme non_finite truncated corrupt hostile)
+  add_test(NAME fuzz_${group} COMMAND test_fuzz ${group} --out ${fuzz_cases})
+  set_tests_properties(fuzz_${group} PROPERTIES TIMEOUT 120)
+endforeach()
+add_test(
+  NAME cli_hostile_files
+  COMMAND ${CMAKE_COMMAND}
+          -DPROG=$<TARGET_FILE:meshready>
+          -DGENERATOR=$<TARGET_FILE:test_fuzz>
+          -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/hostile_files
+          -P ${CMAKE_SOURCE_DIR}/tests/cli_hostile.cmake)
+
+# Problems the fuzz tests found that are not fixed yet. These pass while the
+# problem exists and fail once it is fixed; see tests/test_known_issues.cpp.
+add_executable(test_known_issues tests/test_known_issues.cpp)
+target_link_libraries(test_known_issues PRIVATE meshready_core)
+meshready_warnings(test_known_issues)
+foreach(issue far_outlier many_loops float32_overflow subnormal_ascii truncated_ascii_stl)
+  add_test(NAME known_issue_${issue} COMMAND test_known_issues ${issue})
+  set_tests_properties(known_issue_${issue} PROPERTIES
+    PASS_REGULAR_EXPRESSION "KNOWN ISSUE PRESENT" TIMEOUT 60)
+endforeach()
+# These two compare timings, so nothing else may run beside them.
+set_tests_properties(known_issue_far_outlier known_issue_many_loops PROPERTIES RUN_SERIAL TRUE)
+
+# Optional libFuzzer targets for the mesh parsers and for the whole repair
+# pipeline (see fuzz/README.md). Off by default; requires Clang. The core library is instrumented too, so the
 # fuzzer gets coverage and AddressSanitizer checks inside the parsers.
-option(MESHREADY_FUZZ "Build the libFuzzer load_mesh target (requires Clang)" OFF)
+option(MESHREADY_FUZZ "Build the libFuzzer targets (requires Clang)" OFF)
 if(MESHREADY_FUZZ)
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "MESHREADY_FUZZ requires Clang (-fsanitize=fuzzer)")
   endif()
   target_compile_options(meshready_core PRIVATE -fsanitize=fuzzer-no-link,address)
-  add_executable(meshready_fuzz_load_mesh fuzz/load_mesh_fuzzer.cpp)
-  target_link_libraries(meshready_fuzz_load_mesh PRIVATE meshready_core)
-  meshready_warnings(meshready_fuzz_load_mesh)
-  target_compile_options(meshready_fuzz_load_mesh PRIVATE -fsanitize=fuzzer,address)
-  target_link_options(meshready_fuzz_load_mesh PRIVATE -fsanitize=fuzzer,address)
+  foreach(target load_mesh repair)
+    add_executable(meshready_fuzz_${target} fuzz/${target}_fuzzer.cpp)
+    target_link_libraries(meshready_fuzz_${target} PRIVATE meshready_core)
+    meshready_warnings(meshready_fuzz_${target})
+    target_compile_options(meshready_fuzz_${target} PRIVATE -fsanitize=fuzzer,address)
+    target_link_options(meshready_fuzz_${target} PRIVATE -fsanitize=fuzzer,address)
+  endforeach()
 endif()
 
 # Optional WebAssembly build of the same core. Native configures leave this
