@@ -9,12 +9,12 @@ import { OrbitControls } from "../vendor/controls/OrbitControls.js";
 const THEMES = {
     light: {
         background: 0xe9e5da, mesh: 0x8fa3b5, added: 0xc98a1e,
-        boundary: 0xc8505f, nonManifold: 0xa85bb5,
+        boundary: 0xc8505f, nonManifold: 0xa85bb5, floating: 0x14998a, marker: 0x2b6fd6,
         hemiSky: 0xffffff, hemiGround: 0xb8b0a0, key: 0xfff6e8, fill: 0xc8d6e2,
     },
     dark: {
         background: 0x262d37, mesh: 0xb9c6d4, added: 0xd9a84a,
-        boundary: 0xe08a94, nonManifold: 0xcf9ad9,
+        boundary: 0xe08a94, nonManifold: 0xcf9ad9, floating: 0x4fd6c2, marker: 0x8fc2ff,
         hemiSky: 0xe8edf2, hemiGround: 0x3a4350, key: 0xf2ead9, fill: 0xa9bfd2,
     },
 };
@@ -33,28 +33,50 @@ function geometryFrom(positions, indices) {
     return geometry;
 }
 
-function indicesWithoutAdded(indices, added) {
-    const kept = [];
+// Faces are split into three draw groups: base, added (hole-filling
+// patches, amber) and floating (every component but the largest, teal).
+// A face that is both added and floating is drawn as added. Faces that use
+// one vertex twice are drawn nowhere: they have no area and the repair
+// drops them.
+function splitFaces(indices, added, floating) {
+    const base = [];
+    const addedOut = [];
+    const floatingOut = [];
     const faces = indices.length / 3;
     for (let face = 0; face < faces; face += 1) {
-        if (added[face]) {
+        const a = indices[face * 3];
+        const b = indices[face * 3 + 1];
+        const c = indices[face * 3 + 2];
+        if (a === b || b === c || c === a) {
             continue;
         }
-        kept.push(indices[face * 3], indices[face * 3 + 1], indices[face * 3 + 2]);
+        const target = added && added[face] ? addedOut : (floating && floating[face] ? floatingOut : base);
+        target.push(a, b, c);
     }
-    return new Uint32Array(kept);
+    return {
+        base: new Uint32Array(base),
+        added: new Uint32Array(addedOut),
+        floating: new Uint32Array(floatingOut),
+    };
 }
 
-function indicesOnlyAdded(indices, added) {
-    const kept = [];
-    const faces = indices.length / 3;
-    for (let face = 0; face < faces; face += 1) {
-        if (!added[face]) {
+// Positions of the vertices a set of triangles uses, once each, so tiny
+// pieces (a lone sub-millimetre triangle) stay visible as fixed-size dots
+// at any zoom. Capped so a mesh made of debris cannot allocate without
+// bound; the faces are still drawn.
+const MAX_MARKER_POINTS = 200000;
+function vertexPoints(positions, triangles) {
+    const seen = new Set();
+    const coords = [];
+    for (let index = 0; index < triangles.length && seen.size < MAX_MARKER_POINTS; index += 1) {
+        const vertex = triangles[index];
+        if (seen.has(vertex)) {
             continue;
         }
-        kept.push(indices[face * 3], indices[face * 3 + 1], indices[face * 3 + 2]);
+        seen.add(vertex);
+        coords.push(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2]);
     }
-    return new Uint32Array(kept);
+    return new Float32Array(coords);
 }
 
 export function createViewport(canvas, onThemeChange) {
@@ -91,7 +113,7 @@ export function createViewport(canvas, onThemeChange) {
             -((event.clientY - rect.top) / rect.height) * 2 + 1,
         );
         raycaster.setFromCamera(pointer, camera);
-        const targets = [baseMesh, addedMesh].filter(Boolean);
+        const targets = [baseMesh, addedMesh, floatingMesh].filter(Boolean);
         const hits = raycaster.intersectObjects(targets, false);
         if (hits.length === 0) {
             return;
@@ -147,6 +169,28 @@ export function createViewport(canvas, onThemeChange) {
         depthTest: true,
         depthWrite: false,
     });
+    const floatingMaterial = new THREE.MeshStandardMaterial({
+        color: theme.floating,
+        emissive: 0x004a40,
+        emissiveIntensity: 0.25,
+        metalness: 0.02,
+        roughness: 0.45,
+        side: THREE.DoubleSide,
+        flatShading: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+    });
+    // Dots for floating pieces and filled patches. Not depth-tested, so a
+    // sub-millimetre fragment behind the arch still shows where it is.
+    const floatingPointsMaterial = new THREE.PointsMaterial({
+        color: theme.floating, size: 6, sizeAttenuation: false,
+        depthTest: false, depthWrite: false, transparent: true, opacity: 0.9,
+    });
+    const addedPointsMaterial = new THREE.PointsMaterial({
+        color: theme.added, size: 4, sizeAttenuation: false,
+        depthTest: true, depthWrite: false,
+    });
 
     // Follow system light/dark changes live; points materials are
     // recreated per mesh, so recolour any that exist right now.
@@ -161,6 +205,10 @@ export function createViewport(canvas, onThemeChange) {
         addedMaterial.color.set(theme.added);
         lineMaterial.color.set(theme.boundary);
         nonManifoldLineMaterial.color.set(theme.nonManifold);
+        floatingMaterial.color.set(theme.floating);
+        floatingPointsMaterial.color.set(theme.floating);
+        addedPointsMaterial.color.set(theme.added);
+        if (marker) marker.material.color.set(theme.marker);
         if (boundaryPoints) boundaryPoints.material.color.set(theme.boundary);
         if (nonManifoldPoints) nonManifoldPoints.material.color.set(theme.nonManifold);
         if (typeof onThemeChange === "function") onThemeChange();
@@ -176,12 +224,17 @@ export function createViewport(canvas, onThemeChange) {
     let boundaryPoints = null;
     let nonManifoldLines = null;
     let nonManifoldPoints = null;
+    let floatingMesh = null;
+    let floatingPoints = null;
+    let addedPoints = null;
+    let marker = null;
     let box = new THREE.Box3();
     const display = {
         wireframe: false,
         flat: false,
         showBoundary: true,
         showAdded: true,
+        showFloating: true,
     };
 
     function disposeObject(object) {
@@ -199,7 +252,13 @@ export function createViewport(canvas, onThemeChange) {
         disposeObject(boundaryPoints);
         disposeObject(nonManifoldLines);
         disposeObject(nonManifoldPoints);
+        disposeObject(floatingMesh);
+        disposeObject(floatingPoints);
+        disposeObject(addedPoints);
         baseMesh = null;
+        floatingMesh = null;
+        floatingPoints = null;
+        addedPoints = null;
         addedMesh = null;
         boundaryLines = null;
         boundaryPoints = null;
@@ -210,20 +269,37 @@ export function createViewport(canvas, onThemeChange) {
             return;
         }
         box.setFromBufferAttribute(new THREE.BufferAttribute(payload.positions, 3));
-        const highlight = display.showAdded && payload.added && payload.added.some((value) => value !== 0);
-        const baseIndices = highlight ? indicesWithoutAdded(payload.indices, payload.added) : payload.indices;
-        if (baseIndices.length > 0) {
-            baseMesh = new THREE.Mesh(geometryFrom(payload.positions, baseIndices), material);
+        const highlightAdded = display.showAdded && payload.added && payload.added.some((value) => value !== 0);
+        const highlightFloating = display.showFloating && payload.floating &&
+            payload.floating.some((value) => value !== 0);
+        const groups = splitFaces(payload.indices, highlightAdded ? payload.added : null,
+            highlightFloating ? payload.floating : null);
+        if (groups.base.length > 0) {
+            baseMesh = new THREE.Mesh(geometryFrom(payload.positions, groups.base), material);
             baseMesh.renderOrder = 0;
             scene.add(baseMesh);
         }
-        if (highlight) {
-            const addedIndices = indicesOnlyAdded(payload.indices, payload.added);
-            if (addedIndices.length > 0) {
-                addedMesh = new THREE.Mesh(geometryFrom(payload.positions, addedIndices), addedMaterial);
-                addedMesh.renderOrder = 1;
-                scene.add(addedMesh);
-            }
+        if (groups.added.length > 0) {
+            addedMesh = new THREE.Mesh(geometryFrom(payload.positions, groups.added), addedMaterial);
+            addedMesh.renderOrder = 1;
+            scene.add(addedMesh);
+            const pointsGeometry = new THREE.BufferGeometry();
+            pointsGeometry.setAttribute("position",
+                new THREE.BufferAttribute(vertexPoints(payload.positions, groups.added), 3));
+            addedPoints = new THREE.Points(pointsGeometry, addedPointsMaterial);
+            addedPoints.renderOrder = 6;
+            scene.add(addedPoints);
+        }
+        if (groups.floating.length > 0) {
+            floatingMesh = new THREE.Mesh(geometryFrom(payload.positions, groups.floating), floatingMaterial);
+            floatingMesh.renderOrder = 1;
+            scene.add(floatingMesh);
+            const pointsGeometry = new THREE.BufferGeometry();
+            pointsGeometry.setAttribute("position",
+                new THREE.BufferAttribute(vertexPoints(payload.positions, groups.floating), 3));
+            floatingPoints = new THREE.Points(pointsGeometry, floatingPointsMaterial);
+            floatingPoints.renderOrder = 7;
+            scene.add(floatingPoints);
         }
         if (payload.boundary && payload.boundary.length > 0) {
             const geometry = new THREE.BufferGeometry();
@@ -276,6 +352,8 @@ export function createViewport(canvas, onThemeChange) {
         material.needsUpdate = true;
         addedMaterial.flatShading = display.flat;
         addedMaterial.needsUpdate = true;
+        floatingMaterial.flatShading = display.flat;
+        floatingMaterial.needsUpdate = true;
         if (boundaryLines) {
             boundaryLines.visible = display.showBoundary;
         }
@@ -299,15 +377,44 @@ export function createViewport(canvas, onThemeChange) {
             applyDisplay();
         },
         setDisplay(next) {
-            const addedChanged = next.showAdded !== display.showAdded;
+            const groupsChanged = next.showAdded !== display.showAdded ||
+                next.showFloating !== display.showFloating;
             display.wireframe = next.wireframe;
             display.flat = next.flat;
             display.showBoundary = next.showBoundary;
             display.showAdded = next.showAdded;
-            if (addedChanged) {
+            display.showFloating = next.showFloating;
+            if (groupsChanged) {
                 rebuild();
             }
             applyDisplay();
+        },
+        // Outline one listed piece (a floating fragment or a filled patch)
+        // with a box; null clears it. The box is padded to at least
+        // minSize so a sub-millimetre piece still gets a visible frame.
+        setMarker(min, max, minSize = 0) {
+            if (marker) {
+                scene.remove(marker);
+                marker.geometry.dispose();
+                marker.material.dispose();
+                marker = null;
+            }
+            if (!min || !max) {
+                return;
+            }
+            const markerBox = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max));
+            const size = markerBox.getSize(new THREE.Vector3());
+            const pad = new THREE.Vector3(
+                Math.max(minSize - size.x, 0) / 2,
+                Math.max(minSize - size.y, 0) / 2,
+                Math.max(minSize - size.z, 0) / 2,
+            );
+            markerBox.min.sub(pad);
+            markerBox.max.add(pad);
+            marker = new THREE.Box3Helper(markerBox, theme.marker);
+            marker.material.depthTest = false;
+            marker.renderOrder = 8;
+            scene.add(marker);
         },
         bounds() {
             return payload && payload.indices.length > 0 ? box : null;

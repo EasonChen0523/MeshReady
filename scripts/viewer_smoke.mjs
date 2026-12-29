@@ -18,7 +18,7 @@ function assert(condition, message) {
     }
 }
 
-const { MAX_MESH_BYTES, MAX_PROBLEM_EDGE_SEGMENTS, parseMesh, boundaryEdges, problemEdges, diagnoseMesh } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
+const { MAX_MESH_BYTES, MAX_PROBLEM_EDGE_SEGMENTS, parseMesh, boundaryEdges, problemEdges, diagnoseMesh, addedPatches, isDegenerateAt } = await import(pathToFileURL(path.join(viewer, "js/parse.js")).href);
 assert(MAX_MESH_BYTES === 100 * 1024 * 1024, `MAX_MESH_BYTES is ${MAX_MESH_BYTES}`);
 
 const indexHtml = readFileSync(path.join(viewer, "index.html"), "utf-8");
@@ -229,6 +229,154 @@ assert(twoTris.components === 2 && twoTris.floatingFragments === 1,
 assert(twoTris.boundaryLoops === 2, `two-triangle loops ${twoTris.boundaryLoops}`);
 assert(twoTris.duplicateVertices === 1 && twoTris.duplicateGroups === 1,
     `duplicate diagnosis ${JSON.stringify(twoTris)}`);
+
+// Real-scan display fixes (all synthetic meshes here; no scan data).
+// grid(n, skip) is an n x n grid of unit cells in z = 0, two triangles a
+// cell, leaving out the cells listed in skip (a hole inside the grid).
+function grid(n, skip = [], offset = [0, 0, 0]) {
+    const positions = [];
+    for (let y = 0; y <= n; y += 1) {
+        for (let x = 0; x <= n; x += 1) {
+            positions.push(x + offset[0], y + offset[1], offset[2]);
+        }
+    }
+    const indices = [];
+    const at = (x, y) => y * (n + 1) + x;
+    for (let y = 0; y < n; y += 1) {
+        for (let x = 0; x < n; x += 1) {
+            if (skip.some(([sx, sy]) => sx === x && sy === y)) {
+                continue;
+            }
+            indices.push(at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y), at(x + 1, y + 1), at(x, y + 1));
+        }
+    }
+    return { positions, indices };
+}
+function joinMeshes(...meshes) {
+    const positions = [];
+    const indices = [];
+    for (const mesh of meshes) {
+        const base = positions.length / 3;
+        positions.push(...mesh.positions);
+        indices.push(...mesh.indices.map((index) => index + base));
+    }
+    return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
+}
+function diagnose(mesh) {
+    return diagnoseMesh(mesh.positions, mesh.indices, problemEdges(mesh.positions, mesh.indices));
+}
+
+// 1. Degenerate faces (a vertex index used twice) are dropped by the C++
+// loader. The viewer must not count their doubled edge as non-manifold,
+// and reports them on their own.
+{
+    const base = grid(3);
+    // Two degenerate faces on an interior edge (4-5) and one on the outer
+    // edge (0-1): before the fix these made 2 edges non-manifold.
+    const mesh = joinMeshes({ positions: base.positions, indices: [...base.indices, 4, 4, 5, 5, 4, 4, 0, 1, 1] });
+    assert(isDegenerateAt(mesh.indices, mesh.indices.length - 3), "isDegenerateAt misses a repeated index");
+    const problem = problemEdges(mesh.positions, mesh.indices);
+    assert(problem.nonManifoldCount === 0, `degenerate faces counted as non-manifold: ${problem.nonManifoldCount}`);
+    assert(problem.boundaryCount === 12, `degenerate faces changed the boundary: ${problem.boundaryCount}`);
+    const d = diagnoseMesh(mesh.positions, mesh.indices, problem);
+    assert(d.faces === 21 && d.validFaces === 18 && d.degenerateFaces === 3,
+        `degenerate face counts ${d.faces}/${d.validFaces}/${d.degenerateFaces}`);
+    assert(d.components === 1 && d.floatingFragments === 0 && d.holes === 0 && d.nonManifoldEdges === 0,
+        `degenerate diagnosis ${JSON.stringify({ c: d.components, h: d.holes, nm: d.nonManifoldEdges })}`);
+    // A degenerate face whose vertices nothing else uses is no component.
+    const lone = joinMeshes(base, { positions: [9, 9, 0, 10, 9, 0], indices: [0, 0, 1] });
+    const dl = diagnose(lone);
+    assert(dl.components === 1 && dl.floatingFragments === 0 && dl.degenerateFaces === 1,
+        `lone degenerate face became a component: ${dl.components}`);
+}
+
+// 2. A floating fragment's open rim is its outer boundary, not a hole:
+// counted under Floating only, listed with size and position, and marked
+// per face for the teal overlay.
+{
+    const main = grid(4, [[1, 1]]);  // one inner hole
+    const speck = { positions: [20, 20, 1, 20.2, 20, 1, 20, 20.1, 1], indices: [0, 1, 2] };
+    const strip = grid(1, [], [30, 0, 2]);  // 2 faces, 4 rim edges
+    const mesh = joinMeshes(main, speck, strip);
+    const d = diagnose(mesh);
+    assert(d.boundaryLoops === 4, `loops ${d.boundaryLoops}`);
+    assert(d.outerBoundaries === 3, `outer boundaries ${d.outerBoundaries}`);
+    assert(d.holes === 1, `fragment rims counted as holes: holes ${d.holes}`);
+    assert(d.floatingFragments === 2 && d.fragments.length === 2 && !d.fragmentsTruncated,
+        `fragments ${d.floatingFragments}/${d.fragments.length}`);
+    const [first, second] = d.fragments;
+    assert(first.faces === 2 && first.boundaryEdges === 4, `strip fragment ${JSON.stringify(first)}`);
+    assert(second.faces === 1 && second.boundaryEdges === 3, `speck fragment ${JSON.stringify(second)}`);
+    assert(Math.abs(second.size[0] - 0.2) < 1e-5 && Math.abs(second.size[1] - 0.1) < 1e-5 && second.size[2] === 0,
+        `speck size ${second.size}`);
+    assert(Math.abs(second.center[0] - 20.1) < 1e-5 && second.center[2] === 1, `speck centre ${second.center}`);
+    const mainFaces = main.indices.length / 3;
+    const marked = [...d.fragmentMask].map((value, face) => value ? face : -1).filter((face) => face >= 0);
+    assert(marked.length === 3 && marked[0] === mainFaces, `fragment mask ${marked}`);
+    // No fragments: nothing listed, nothing marked.
+    const clean = diagnose(joinMeshes(main));
+    assert(clean.fragments.length === 0 && clean.fragmentMask.every((value) => value === 0) && clean.holes === 1,
+        "clean mesh lists fragments");
+}
+
+// 3. Filled patches: added faces grouped per filled hole, largest first.
+{
+    const mesh = joinMeshes(grid(4));
+    const added = new Uint8Array(mesh.indices.length / 3);
+    // Cell (0,0) and cell (1,0) touch -> one patch of 4 faces; cell (3,3)
+    // alone -> one patch of 2 faces.
+    for (const face of [0, 1, 2, 3, 30, 31]) {
+        added[face] = 1;
+    }
+    const info = addedPatches(mesh.positions, mesh.indices, added);
+    assert(info.count === 2 && !info.truncated, `patch count ${info.count}`);
+    assert(info.patches[0].faces === 4 && info.patches[1].faces === 2,
+        `patch sizes ${info.patches.map((patch) => patch.faces)}`);
+    assert(info.patches[1].center[0] === 3.5 && info.patches[1].center[1] === 3.5, `patch centre ${info.patches[1].center}`);
+    assert(addedPatches(mesh.positions, mesh.indices, null).count === 0, "patches without added flags");
+}
+
+// 4. The same through the real parse worker, from a PLY with a degenerate
+// face and a floating triangle, as the page loads it.
+{
+    const ply = [
+        "ply", "format ascii 1.0", "element vertex 7",
+        "property float x", "property float y", "property float z",
+        "element face 4", "property list uchar int vertex_indices", "end_header",
+        "0 0 0", "1 0 0", "1 1 0", "0 1 0", "5 5 0", "5.1 5 0", "5 5.1 0",
+        "3 0 1 2", "3 0 2 3", "3 0 0 1", "3 4 5 6", "",
+    ].join("\n");
+    const parseWorker = new Worker(path.join(viewer, "js/parse-worker.js"), { type: "module" });
+    const parsed = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("parse worker timed out")), 30000);
+        parseWorker.on("message", (data) => {
+            clearTimeout(timer);
+            data.ok ? resolve(data.mesh) : reject(new Error(data.error));
+        });
+        parseWorker.on("error", reject);
+        parseWorker.postMessage({ type: "parse", id: 2, bytes: new TextEncoder().encode(ply), filename: "synthetic.ply" });
+    });
+    await parseWorker.terminate();
+    const d = parsed.diagnosis;
+    assert(parsed.nonManifoldCount === 0, `worker non-manifold ${parsed.nonManifoldCount}`);
+    assert(d.degenerateFaces === 1 && d.faces === 4 && d.holes === 0 && d.floatingFragments === 1,
+        `worker diagnosis ${JSON.stringify({ deg: d.degenerateFaces, f: d.faces, h: d.holes, fl: d.floatingFragments })}`);
+    assert(d.fragmentMask instanceof Uint8Array && d.fragmentMask[3] === 1 && d.fragmentMask[0] === 0,
+        "worker fragment mask");
+    assert(parsed.patches && parsed.patches.count === 0, "worker patches without added property");
+}
+
+// Page wiring for the above.
+for (const marker of ['id="floating"', 'id="patch-body"', "legend-icon icon-floating"]) {
+    assert(indexHtml.includes(marker), `index.html missing ${marker}`);
+}
+for (const marker of ["Degenerate removed", "Floating pieces", "Filled patches", "focusPiece",
+        "setMarker", "fragmentMask", "renderPatches", "left: ${leftText}"]) {
+    assert(mainJs.includes(marker), `main.js missing ${marker}`);
+}
+for (const marker of ["splitFaces", "floatingMaterial", "Box3Helper", "showFloating"]) {
+    assert(viewJs.includes(marker), `view.js missing ${marker}`);
+}
 
 console.log("viewer smoke ok");
 console.log(`demo vertices=42 faces=57 boundary_edges=${mesh.boundaryCount} limit_bytes=${MAX_MESH_BYTES}`);
