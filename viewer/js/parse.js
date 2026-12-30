@@ -911,6 +911,11 @@ export function boundaryEdges(positions, indices) {
 // (the largest boundary of each piece is its outer boundary); the C++ rule
 // also weighs the opening's area, so the step-4 report stays authoritative.
 //
+// openHoles lists every loop that is not its piece's outer boundary (the
+// loops the holes count counts), most edges first, with its edge count and
+// the bounding box of its corners, so the viewer can jump to holes that
+// are still open.
+//
 // fragments lists every component except the largest (by face count, the
 // one "Remove floating" keeps), largest first, with its face count,
 // boundary edges and bounding box; fragmentMask marks their faces so the
@@ -1051,25 +1056,67 @@ export function diagnoseMesh(positions, indices, problem) {
     let boundaryLoops = 0;
     const componentsWithBoundary = new Set();
     const seen = new Set();
+    // Every loop with its piece, edge count and corners, so the loops that
+    // are not a piece's outer boundary can be listed as open holes.
+    const loops = [];
     for (const start of boundaryNeighbours.keys()) {
         if (seen.has(start)) {
             continue;
         }
         boundaryLoops += 1;
-        componentsWithBoundary.add(componentOfVertex(start));
+        const component = componentOfVertex(start);
+        componentsWithBoundary.add(component);
+        const loopVertices = [start];
+        let degreeSum = 0;
         const stack = [start];
         seen.add(start);
         while (stack.length > 0) {
             const vertex = stack.pop();
-            for (const next of boundaryNeighbours.get(vertex) || []) {
+            const neighbours = boundaryNeighbours.get(vertex) || [];
+            degreeSum += neighbours.length;
+            for (const next of neighbours) {
                 if (!seen.has(next)) {
                     seen.add(next);
                     stack.push(next);
+                    loopVertices.push(next);
                 }
             }
         }
+        loops.push({ component, edges: degreeSum / 2, vertices: loopVertices });
     }
     const outerBoundaries = componentsWithBoundary.size;
+    // The outer boundary of a piece is its loop with the most edges (the
+    // first one on a tie), the same rule as the holes count above.
+    const outerLoopOf = new Map();
+    loops.forEach((loop, index) => {
+        const current = outerLoopOf.get(loop.component);
+        if (current === undefined || loop.edges > loops[current].edges) {
+            outerLoopOf.set(loop.component, index);
+        }
+    });
+    const openHoles = [];
+    loops.forEach((loop, index) => {
+        if (outerLoopOf.get(loop.component) === index) {
+            return;
+        }
+        const min = [Infinity, Infinity, Infinity];
+        const max = [-Infinity, -Infinity, -Infinity];
+        for (const vertex of loop.vertices) {
+            for (let axis = 0; axis < 3; axis += 1) {
+                const value = positions[vertex * 3 + axis];
+                if (value < min[axis]) min[axis] = value;
+                if (value > max[axis]) max[axis] = value;
+            }
+        }
+        openHoles.push({
+            edges: loop.edges,
+            min,
+            max,
+            size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+            center: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2],
+        });
+    });
+    openHoles.sort((a, b) => b.edges - a.edges || Math.hypot(...b.size) - Math.hypot(...a.size));
 
     let largest = -1;
     for (let component = 0; component < components; component += 1) {
@@ -1109,6 +1156,8 @@ export function diagnoseMesh(positions, indices, problem) {
         fragments: fragments.slice(0, MAX_LISTED_PIECES),
         fragmentsTruncated: fragments.length > MAX_LISTED_PIECES,
         fragmentMask,
+        openHoles: openHoles.slice(0, MAX_LISTED_PIECES),
+        openHolesTruncated: openHoles.length > MAX_LISTED_PIECES,
         duplicateGroups,
         duplicateVertices,
         closedShell: validFaces > 0 && boundaryLoops === 0 &&
