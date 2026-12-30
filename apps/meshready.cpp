@@ -546,6 +546,8 @@ int run(int argc, char** argv) {
         std::cout << "faces_added: " << fill_report.faces_added << "\n";
         std::cout << "vertices_added: " << fill_report.vertices_added << "\n";
         std::cout << "rim_spike_faces_removed: " << fill_report.rim_spike_faces_removed << "\n";
+        std::cout << "edge_strips_removed: " << fill_report.edge_strips_removed << "\n";
+        std::cout << "edge_strip_faces_removed: " << fill_report.edge_strip_faces_removed << "\n";
         std::cout << "outer_boundaries_kept: " << fill_report.outer_boundaries_kept << "\n";
         std::cout << "largest_boundary_preserved: "
                   << (fill_report.largest_boundary_preserved ? "yes" : "no") << "\n";

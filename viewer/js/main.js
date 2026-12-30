@@ -564,6 +564,53 @@ function renderOpenHoles(mesh, reportJson) {
     if (list) {
         document.querySelector("#patch-body").appendChild(list);
     }
+    const strips = edgeStripList(reportData);
+    if (strips) {
+        document.querySelector("#patch-body").appendChild(strips);
+    }
+}
+
+// Thin strips at the outer edge that the repair removed so a hole it could
+// not fill joins the outer edge. They are gone from After, so Show outlines
+// where they were; Before still shows them.
+function edgeStripList(reportData) {
+    const fill = reportData && reportData.repairs && reportData.repairs.fill_small_holes;
+    if (!fill || typeof fill !== "object" || !Array.isArray(fill.edge_strips)) {
+        return null;
+    }
+    const pieces = [];
+    for (const item of fill.edge_strips) {
+        if (!item || !Array.isArray(item.min) || !Array.isArray(item.max) ||
+            item.min.length !== 3 || item.max.length !== 3) {
+            continue;
+        }
+        const min = item.min.map(Number);
+        const max = item.max.map(Number);
+        if (![...min, ...max].every(Number.isFinite)) {
+            continue;
+        }
+        pieces.push({
+            faces: Number(item.faces),
+            min,
+            max,
+            size: max.map((value, axis) => value - min[axis]),
+            center: max.map((value, axis) => (value + min[axis]) / 2),
+        });
+    }
+    if (pieces.length === 0) {
+        return null;
+    }
+    return pieceList({
+        title: "Edge strips removed",
+        pieces,
+        total: pieces.length,
+        truncated: false,
+        showRim: false,
+        itemLabel: "edge strip",
+        tooltip: "Thin strips of faces between a hole that could not be filled and the outer " +
+            "edge. They were removed so the hole joins the outer edge. Show outlines where each " +
+            "strip was; Before still shows it.",
+    });
 }
 
 // Before/after wipe: the After pane is stacked over Before and clipped
@@ -1031,6 +1078,8 @@ function showReport(text, filename, extras = null) {
                 ["holes_skipped", "Holes skipped"],
                 ["faces_added", "Faces added"],
                 ["rim_spike_faces_removed", "Rim spikes removed"],
+                ["edge_strips_removed", "Edge strips removed"],
+                ["edge_strip_faces_removed", "Edge strip faces removed"],
                 ["vertices_added", "Vertices added"],
                 ["outer_boundaries_kept", "Outer boundaries kept"],
                 ["largest_boundary_preserved", "Largest boundary kept"],

@@ -258,10 +258,12 @@ inline void check_loaded_mesh(const meshready::LoadedMesh& loaded, const Pipelin
         report.fill_holes_applied = true;
         report.fill_holes = fill;
         require(fill.boundary_loops_found == before.boundary_loops, "fill loop count");
-        require(fill.holes_filled + fill.holes_skipped == fill.boundary_loops_found,
-                "a loop was neither filled nor skipped");
-        require(mesh.face_count() == before.faces - fill.rim_spike_faces_removed + fill.faces_added,
+        require(fill.holes_filled + fill.holes_skipped + fill.edge_strips_removed == fill.boundary_loops_found,
+                "a loop was neither filled, skipped nor opened");
+        require(mesh.face_count() ==
+                    before.faces - fill.rim_spike_faces_removed - fill.edge_strip_faces_removed + fill.faces_added,
                 "fill face count");
+        require(static_cast<int>(fill.edge_strips.size()) == fill.edge_strips_removed, "edge strip list");
         require(fill.faces_added >= fill.holes_filled, "a filled hole without faces");
         require(mesh.non_manifold_edge_count() == before.non_manifold_edges,
                 "filling changed the non-manifold edges");

@@ -76,6 +76,16 @@ As a second guard, a patch triangle may not use an edge the mesh already has as 
 
 Removing a full ring of faces around every hole was tried as an alternative and made results worse on a real intraoral scan: holes grew past the threshold, neighboring holes merged, a small island was cut off, and new non-manifold vertices caused more holes to be skipped.
 
+## Thin strips at the outer edge
+
+The edge of a scan can be ragged: a thin strip of faces curls up and over a small hole just inside the edge. The hole then folds over itself and neither attempt above can patch it. When only that strip separates the hole from the outer boundary, the strip is removed and the hole becomes part of the outer boundary. Nothing is added; the scan just ends a little earlier there.
+
+This runs only for a hole skipped as `cannot triangulate boundary`, after all patches are in. The strip is found by counting steps along mesh edges. A corner belongs to the strip when its steps to the hole plus its steps to the outer boundary are at most the strip width. Widths 1, 2 and 3 are tried in that order and the first that works is used, so the narrowest strip goes. The strip is the faces whose corners all belong, reached from the hole, and it must touch the outer boundary. It may hold at most four faces per hole edge, and at least 16.
+
+The strip is removed only if afterwards the mesh has exactly one boundary loop fewer, the same number of pieces, no more non-manifold edges and no more boundary loops that touch non-manifold geometry. Otherwise nothing changes and the hole is skipped as before. Corners left without a face are dropped. A wider strip, a hole far from the edge, and every hole that was filled are not affected.
+
+The report counts these as `edge_strips_removed` and `edge_strip_faces_removed`, and lists each strip in `edge_strips` with the hole's edge count, the faces removed, and the `min` and `max` corners of the removed faces in file units. Such a hole is neither filled nor skipped, so `holes_filled + holes_skipped + edge_strips_removed` equals `boundary_loops_found`. The viewer lists the strips under "Edge strips removed" with a Show button that outlines where each one was.
+
 ## Not in this pass
 
 Liepa 2003 also splits the new triangles until their edges are comparable to the surrounding mesh, then fairs only the new interior vertices. Those steps are not implemented. No interior vertex is added, and no existing vertex is moved. `vertices_added` stays 0.
