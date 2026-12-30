@@ -1165,6 +1165,77 @@ export function diagnoseMesh(positions, indices, problem) {
     };
 }
 
+// Sharpest bends of each patch, in degrees: the largest angle between the
+// normals of a patch face and an old face it shares an edge with (rim), and
+// of two patch faces that share an edge (inner). 0 is flat, 180 folded flat
+// back. Keyed by the patch's root face from `find`.
+function patchBends(positions, indices, added, find) {
+    const faceCount = indices.length / 3;
+    const vertexCount = positions.length / 3;
+    const normal = (face) => {
+        const a = indices[face * 3] * 3;
+        const b = indices[face * 3 + 1] * 3;
+        const c = indices[face * 3 + 2] * 3;
+        const ux = positions[b] - positions[a];
+        const uy = positions[b + 1] - positions[a + 1];
+        const uz = positions[b + 2] - positions[a + 2];
+        const vx = positions[c] - positions[a];
+        const vy = positions[c + 1] - positions[a + 1];
+        const vz = positions[c + 2] - positions[a + 2];
+        return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    };
+    const angle = (n, m) => {
+        const length = Math.hypot(...n) * Math.hypot(...m);
+        if (!(length > 0)) {
+            return 180;
+        }
+        const cosine = Math.max(-1, Math.min(1, (n[0] * m[0] + n[1] * m[1] + n[2] * m[2]) / length));
+        return Math.acos(cosine) * 180 / Math.PI;
+    };
+    const key = (u, v) => (u < v ? u * vertexCount + v : v * vertexCount + u);
+    // Edges of the added faces, then any other face on the same edges.
+    const byEdge = new Map();
+    const visit = (face, onlyKnown) => {
+        for (let corner = 0; corner < 3; corner += 1) {
+            const k = key(indices[face * 3 + corner], indices[face * 3 + (corner + 1) % 3]);
+            const list = byEdge.get(k);
+            if (list) {
+                list.push(face);
+            } else if (!onlyKnown) {
+                byEdge.set(k, [face]);
+            }
+        }
+    };
+    for (let face = 0; face < faceCount; face += 1) {
+        if (added[face]) {
+            visit(face, false);
+        }
+    }
+    for (let face = 0; face < faceCount; face += 1) {
+        if (!added[face]) {
+            visit(face, true);
+        }
+    }
+    const bends = new Map();
+    for (const list of byEdge.values()) {
+        if (list.length !== 2) {
+            continue;
+        }
+        const [first, second] = list;
+        const inner = added[first] && added[second];
+        const root = find(added[first] ? first : second);
+        const value = angle(normal(first), normal(second));
+        const bend = bends.get(root) || { rim: 0, inner: 0 };
+        if (inner) {
+            bend.inner = Math.max(bend.inner, value);
+        } else {
+            bend.rim = Math.max(bend.rim, value);
+        }
+        bends.set(root, bend);
+    }
+    return bends;
+}
+
 // Patches added by hole filling: the faces whose PLY added flag is set,
 // grouped into pieces that share a vertex, largest first, so the viewer
 // can list each filled hole and jump to it.
@@ -1214,9 +1285,16 @@ export function addedPatches(positions, indices, added) {
         }
         groups.get(root).push(face);
     }
+    const bends = patchBends(positions, indices, added, find);
     const patches = [];
-    for (const faces of groups.values()) {
-        patches.push({ faces: faces.length, ...pieceBox(positions, indices, faces) });
+    for (const [root, faces] of groups) {
+        const bend = bends.get(root) || { rim: 0, inner: 0 };
+        patches.push({
+            faces: faces.length,
+            rimBend: bend.rim,
+            innerBend: bend.inner,
+            ...pieceBox(positions, indices, faces),
+        });
     }
     patches.sort(byFacesThenSize);
     return {

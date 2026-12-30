@@ -81,6 +81,11 @@ public:
     // instead, so appending stays O(1) per edge instead of O(mesh size).
     bool add_triangle(int v0, int v1, int v2);
 
+    // Append a vertex with no faces yet and return its index. Hole filling
+    // uses it for the new interior vertices of a refined patch; the vertex
+    // must get at least one face before the next invariant check.
+    int add_vertex(const Vec3& position);
+
     // Check every half-edge invariant, including the edge lookup index.
     // Throws std::logic_error on the first broken invariant. Repair passes
     // call this once per pass (for example at the end of fill_small_holes)

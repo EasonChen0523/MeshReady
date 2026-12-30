@@ -390,7 +390,7 @@ function clearMarkers() {
 
 // A collapsible table of pieces (floating fragments, filled patches) with
 // a Show button per row that jumps to it.
-function pieceList({ title, pieces, total, truncated, showRim, tooltip, itemLabel = "piece" }) {
+function pieceList({ title, pieces, total, truncated, showRim, showBends, tooltip, itemLabel = "piece" }) {
     const details = document.createElement("details");
     details.className = "advanced piece-list";
     details.open = true;
@@ -406,6 +406,9 @@ function pieceList({ title, pieces, total, truncated, showRim, tooltip, itemLabe
     if (showRim) {
         columns.push("Rim edges");
     }
+    if (showBends) {
+        columns.push("Bend at rim", "Bend inside");
+    }
     columns.push("Size", "Centre (x, y, z)", "");
     for (const name of columns) {
         const th = document.createElement("th");
@@ -418,6 +421,9 @@ function pieceList({ title, pieces, total, truncated, showRim, tooltip, itemLabe
         const cells = [String(index + 1), fmtCount(piece.faces)];
         if (showRim) {
             cells.push(fmtCount(piece.boundaryEdges));
+        }
+        if (showBends) {
+            cells.push(`${Math.round(piece.rimBend)}°`, `${Math.round(piece.innerBend)}°`);
         }
         cells.push(piece.size.map(fmtLength).join(" × "),
             piece.center.map((value) => Number(value.toFixed(2)).toString()).join(", "));
@@ -459,9 +465,12 @@ function renderPatches(mesh) {
         total: info.count,
         truncated: info.truncated,
         showRim: false,
+        showBends: true,
         itemLabel: "patch",
         tooltip: "Faces added by hole filling (amber, with amber dots at their corners), " +
-            "grouped per filled hole, largest first. Show zooms both views to the patch.",
+            "grouped per filled hole, largest first. Bend at rim is the sharpest angle between " +
+            "a patch face and the old face next to it; bend inside, between two patch faces " +
+            "(0° flat, 180° folded back). Show zooms both views to the patch.",
     }));
 }
 

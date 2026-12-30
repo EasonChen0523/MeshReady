@@ -354,6 +354,26 @@ function diagnose(mesh) {
         `patch sizes ${info.patches.map((patch) => patch.faces)}`);
     assert(info.patches[1].center[0] === 3.5 && info.patches[1].center[1] === 3.5, `patch centre ${info.patches[1].center}`);
     assert(addedPatches(mesh.positions, mesh.indices, null).count === 0, "patches without added flags");
+    assert(info.patches[0].rimBend === 0 && info.patches[0].innerBend === 0,
+        `flat patch bends ${info.patches[0].rimBend} ${info.patches[0].innerBend}`);
+}
+
+// Bends of a patch: a square folded up at right angles along x = 1. The two
+// added faces are the wall, with one inner edge between them.
+{
+    const positions = new Float32Array([
+        0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,  // flat part, z = 0
+        1, 0, 1, 1, 1, 1,                    // wall above x = 1
+    ]);
+    const indices = new Uint32Array([
+        0, 1, 2, 0, 2, 3,  // old faces
+        1, 4, 5, 1, 5, 2,  // added: the wall, 90 degrees to the old faces
+    ]);
+    const added = new Uint8Array([0, 0, 1, 1]);
+    const info = addedPatches(positions, indices, added);
+    assert(info.count === 1, `folded patch count ${info.count}`);
+    assert(Math.abs(info.patches[0].rimBend - 90) < 1e-6, `rim bend ${info.patches[0].rimBend}`);
+    assert(Math.abs(info.patches[0].innerBend) < 1e-6, `inner bend ${info.patches[0].innerBend}`);
 }
 
 // 4. The same through the real parse worker, from a PLY with a degenerate

@@ -734,6 +734,641 @@ std::vector<int> strip_folded_spikes(HalfedgeMesh::BoundaryLoop& loop, const Tri
     return removed;
 }
 
+// --- Refining and fairing a patch -------------------------------------------
+//
+// A patch made only of rim vertices is a flat lid. Where the surface around
+// the hole is curved, such as a cusp or the side of a tooth, the lid meets
+// the rim at a sharp bend, and a rim vertex that sticks out pulls long, steep
+// triangles across the whole hole. Liepa 2003 refines the patch until its
+// triangles are about as big as the faces around the hole, then moves only the
+// new interior vertices so that the patch continues the surrounding surface:
+// the umbrella operator applied twice is made as small as possible, with the
+// rim vertices and the rest of the mesh held fixed. The rim vertices take part
+// with their whole neighborhood, old faces and patch together, which is what
+// carries the slope of the surface into the patch.
+//
+// The result is used only when it passes the same checks as a relaxed patch
+// (no fold over 135 degrees, no crossings) and bends less sharply than the
+// flat lid at its worst edge. Otherwise the flat lid is kept, so a hole that
+// was filled before is still filled, with the same faces.
+
+constexpr double kRefineAlpha = 1.41421356237309504880;  // sqrt(2), Liepa 2003
+constexpr int kMaxRefineRounds = 32;
+constexpr int kMaxRelaxSweeps = 32;
+// New vertices per hole. A 512-edge loop around a disk of the mesh's own
+// density needs far fewer; this only stops a pathological input.
+constexpr int kMaxPatchVertices = 8192;
+constexpr int kMaxFairIterations = 4000;
+
+struct FairPatch {
+    // Rim points first, in polygon order, then the new interior points.
+    std::vector<DVec3> points;
+    // Corners as indices into points, wound like the polygon.
+    std::vector<std::array<int, 3>> triangles;
+    int rim = 0;
+};
+
+DVec3 add(const DVec3& a, const DVec3& b) { return DVec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+
+DVec3 scale(const DVec3& a, double factor) { return DVec3{a.x * factor, a.y * factor, a.z * factor}; }
+
+DVec3 local_normal(const FairPatch& patch, const std::array<int, 3>& t) {
+    const DVec3& a = patch.points[static_cast<std::size_t>(t[0])];
+    return cross(sub(patch.points[static_cast<std::size_t>(t[1])], a),
+                 sub(patch.points[static_cast<std::size_t>(t[2])], a));
+}
+
+// Interior angle of triangle (a, b, c) at c.
+double corner_angle(const DVec3& a, const DVec3& b, const DVec3& c) {
+    return dihedral_angle(sub(a, c), sub(b, c));
+}
+
+std::uint64_t directed_edge_key(int a, int b) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
+}
+
+// Which triangle holds each directed edge of a patch, kept up to date while
+// edges are flipped.
+struct PatchEdges {
+    std::unordered_map<std::uint64_t, int> directed;
+
+    explicit PatchEdges(const FairPatch& patch) {
+        directed.reserve(patch.triangles.size() * 3);
+        for (int index = 0; index < static_cast<int>(patch.triangles.size()); ++index) {
+            const std::array<int, 3>& t = patch.triangles[static_cast<std::size_t>(index)];
+            for (int corner = 0; corner < 3; ++corner) {
+                directed[directed_edge_key(t[static_cast<std::size_t>(corner)],
+                                           t[static_cast<std::size_t>((corner + 1) % 3)])] = index;
+            }
+        }
+    }
+    int find(int a, int b) const {
+        const auto found = directed.find(directed_edge_key(a, b));
+        return found == directed.end() ? -1 : found->second;
+    }
+    bool has_edge(int a, int b) const { return find(a, b) >= 0 || find(b, a) >= 0; }
+};
+
+// Triangle `index` holds a -> b -> c, `other` holds b -> a -> d. Replace edge
+// a-b by c-d: (a, d, c) and (d, b, c).
+void flip_edge(FairPatch& patch, PatchEdges& edges, int index, int other, int a, int b, int c, int d) {
+    patch.triangles[static_cast<std::size_t>(index)] = {a, d, c};
+    patch.triangles[static_cast<std::size_t>(other)] = {d, b, c};
+    edges.directed.erase(directed_edge_key(a, b));
+    edges.directed.erase(directed_edge_key(b, a));
+    edges.directed[directed_edge_key(a, d)] = index;
+    edges.directed[directed_edge_key(d, c)] = index;
+    edges.directed[directed_edge_key(c, a)] = index;
+    edges.directed[directed_edge_key(d, b)] = other;
+    edges.directed[directed_edge_key(b, c)] = other;
+    edges.directed[directed_edge_key(c, d)] = other;
+}
+
+// The quad around interior edge a -> b of triangle `index`, if that edge
+// could be flipped: returns the other triangle and its far corner d.
+bool flippable(const FairPatch& patch, const PatchEdges& edges, const PreparedLoop& loop, int a, int b, int c,
+               int& other, int& d) {
+    other = edges.find(b, a);
+    if (other < 0) {
+        return false;  // a rim side
+    }
+    d = -1;
+    for (const int corner : patch.triangles[static_cast<std::size_t>(other)]) {
+        if (corner != a && corner != b) {
+            d = corner;
+        }
+    }
+    if (d < 0 || d == c || edges.has_edge(c, d)) {
+        return false;
+    }
+    return !(c < patch.rim && d < patch.rim && loop.existing_edges != nullptr &&
+             loop.existing_edges->count(undirected_edge_key(loop.ids[static_cast<std::size_t>(c)],
+                                                            loop.ids[static_cast<std::size_t>(d)])) != 0);
+}
+
+// Flip interior edges that are not locally Delaunay (the two opposite angles
+// add up to more than 180 degrees), as Liepa does after each refinement.
+void relax_patch(FairPatch& patch, const PreparedLoop& loop) {
+    PatchEdges edges(patch);
+    for (int sweep = 0; sweep < kMaxRelaxSweeps; ++sweep) {
+        bool flipped = false;
+        for (int index = 0; index < static_cast<int>(patch.triangles.size()); ++index) {
+            for (int corner = 0; corner < 3; ++corner) {
+                const std::array<int, 3> t = patch.triangles[static_cast<std::size_t>(index)];
+                const int a = t[static_cast<std::size_t>(corner)];
+                const int b = t[static_cast<std::size_t>((corner + 1) % 3)];
+                const int c = t[static_cast<std::size_t>((corner + 2) % 3)];
+                int other = -1;
+                int d = -1;
+                if (!flippable(patch, edges, loop, a, b, c, other, d)) {
+                    continue;
+                }
+                const DVec3& pa = patch.points[static_cast<std::size_t>(a)];
+                const DVec3& pb = patch.points[static_cast<std::size_t>(b)];
+                const DVec3& pc = patch.points[static_cast<std::size_t>(c)];
+                const DVec3& pd = patch.points[static_cast<std::size_t>(d)];
+                if (!(corner_angle(pa, pb, pc) + corner_angle(pb, pa, pd) > kPi + 1e-9)) {
+                    continue;
+                }
+                const DVec3 before = add(local_normal(patch, t),
+                                         local_normal(patch, patch.triangles[static_cast<std::size_t>(other)]));
+                const DVec3 n1 = local_normal(patch, {a, d, c});
+                const DVec3 n2 = local_normal(patch, {d, b, c});
+                if (!(dot(n1, before) > 0) || !(dot(n2, before) > 0) || !(0.5 * length(n1) > 1e-14) ||
+                    !(0.5 * length(n2) > 1e-14)) {
+                    continue;
+                }
+                flip_edge(patch, edges, index, other, a, b, c, d);
+                flipped = true;
+            }
+        }
+        if (!flipped) {
+            return;
+        }
+    }
+}
+
+// Split triangles at their centroid while they are large compared with the
+// edges around their corners (Liepa's density test, alpha = sqrt 2).
+// `sigma` holds the rim vertices' mean edge length and grows with the patch.
+void refine_patch(FairPatch& patch, std::vector<double>& sigma, const PreparedLoop& loop) {
+    for (int round = 0; round < kMaxRefineRounds; ++round) {
+        bool split = false;
+        const std::size_t count = patch.triangles.size();
+        for (std::size_t index = 0; index < count; ++index) {
+            if (static_cast<int>(patch.points.size()) - patch.rim >= kMaxPatchVertices) {
+                break;
+            }
+            const std::array<int, 3> t = patch.triangles[index];
+            const DVec3 centroid = scale(add(add(patch.points[static_cast<std::size_t>(t[0])],
+                                                 patch.points[static_cast<std::size_t>(t[1])]),
+                                             patch.points[static_cast<std::size_t>(t[2])]),
+                                         1.0 / 3.0);
+            const double centroid_sigma = (sigma[static_cast<std::size_t>(t[0])] +
+                                           sigma[static_cast<std::size_t>(t[1])] +
+                                           sigma[static_cast<std::size_t>(t[2])]) /
+                                          3.0;
+            bool large = true;
+            for (const int corner : t) {
+                const double reach =
+                    kRefineAlpha * length(sub(centroid, patch.points[static_cast<std::size_t>(corner)]));
+                if (!(reach > centroid_sigma) || !(reach > sigma[static_cast<std::size_t>(corner)])) {
+                    large = false;
+                    break;
+                }
+            }
+            if (!large) {
+                continue;
+            }
+            const int middle = static_cast<int>(patch.points.size());
+            patch.points.push_back(centroid);
+            sigma.push_back(centroid_sigma);
+            patch.triangles[index] = {t[0], t[1], middle};
+            patch.triangles.push_back({t[1], t[2], middle});
+            patch.triangles.push_back({t[2], t[0], middle});
+            split = true;
+        }
+        if (!split) {
+            return;
+        }
+        relax_patch(patch, loop);
+    }
+}
+
+// Flip interior edges where that lowers the worst bend among the two
+// triangles and their neighbors. The Delaunay flips above keep triangles
+// well shaped but cannot see that a thin triangle on a sharp rim corner
+// stands up against the rest of the patch.
+void improve_bends(FairPatch& patch, const PreparedLoop& loop) {
+    const int count = patch.rim;
+    PatchEdges edges(patch);
+    std::vector<DVec3> normals;
+    normals.reserve(patch.triangles.size());
+    for (const std::array<int, 3>& t : patch.triangles) {
+        normals.push_back(local_normal(patch, t));
+    }
+    // Normal of whatever lies across directed edge a -> b of a triangle:
+    // the patch triangle holding b -> a, or the old face on a rim side.
+    const auto across = [&](int a, int b, DVec3& normal) {
+        const int found = edges.find(b, a);
+        if (found >= 0) {
+            normal = normals[static_cast<std::size_t>(found)];
+            return true;
+        }
+        if (a < count && b < count && (b == (a + 1) % count || a == (b + 1) % count)) {
+            normal = loop.edge_normals[static_cast<std::size_t>(b == (a + 1) % count ? a : b)];
+            return true;
+        }
+        return false;
+    };
+    // Worst bend of two triangles sharing an edge, with their two outer
+    // neighbors each.
+    const auto worst_of = [](const DVec3& left, const DVec3& right, const std::array<const DVec3*, 4>& outer) {
+        if (!(0.5 * length(left) > 1e-14) || !(0.5 * length(right) > 1e-14)) {
+            return kPi;
+        }
+        double worst = dihedral_angle(left, right);
+        for (int side = 0; side < 4; ++side) {
+            if (outer[static_cast<std::size_t>(side)] != nullptr) {
+                const DVec3& own = side < 2 ? left : right;
+                worst = std::max(worst, dihedral_angle(own, *outer[static_cast<std::size_t>(side)]));
+            }
+        }
+        return worst;
+    };
+    for (int sweep = 0; sweep < kMaxRelaxSweeps; ++sweep) {
+        bool flipped = false;
+        for (int index = 0; index < static_cast<int>(patch.triangles.size()); ++index) {
+            for (int corner = 0; corner < 3; ++corner) {
+                const std::array<int, 3> t = patch.triangles[static_cast<std::size_t>(index)];
+                const int a = t[static_cast<std::size_t>(corner)];
+                const int b = t[static_cast<std::size_t>((corner + 1) % 3)];
+                const int c = t[static_cast<std::size_t>((corner + 2) % 3)];
+                int other = -1;
+                int d = -1;
+                if (!flippable(patch, edges, loop, a, b, c, other, d)) {
+                    continue;
+                }
+                // Outer edges of the quad a -> d -> b -> c.
+                DVec3 out_ad, out_db, out_bc, out_ca;
+                const DVec3* ad = across(a, d, out_ad) ? &out_ad : nullptr;
+                const DVec3* db = across(d, b, out_db) ? &out_db : nullptr;
+                const DVec3* bc = across(b, c, out_bc) ? &out_bc : nullptr;
+                const DVec3* ca = across(c, a, out_ca) ? &out_ca : nullptr;
+                // Now (a, b, c) meets b->c and c->a; (b, a, d) meets a->d and d->b.
+                const double now = worst_of(normals[static_cast<std::size_t>(index)],
+                                            normals[static_cast<std::size_t>(other)], {bc, ca, ad, db});
+                // After (a, d, c) meets a->d and c->a; (d, b, c) meets d->b and b->c.
+                const DVec3 first = local_normal(patch, {a, d, c});
+                const DVec3 second = local_normal(patch, {d, b, c});
+                const double then = worst_of(first, second, {ad, ca, db, bc});
+                if (!(then < now - 1e-6)) {
+                    continue;
+                }
+                flip_edge(patch, edges, index, other, a, b, c, d);
+                normals[static_cast<std::size_t>(index)] = first;
+                normals[static_cast<std::size_t>(other)] = second;
+                flipped = true;
+            }
+        }
+        if (!flipped) {
+            return;
+        }
+    }
+}
+
+// One umbrella-operator row: L(v) = mean of the neighbors - v, split into
+// the unknown (new) vertices and a known part.
+struct UmbrellaRow {
+    std::vector<std::pair<int, double>> unknowns;  // column, weight
+    DVec3 known;
+};
+
+// Move the new vertices so that the sum of |L(v)|^2 is as small as possible
+// (conjugate gradients on the normal equations, Jacobi preconditioned). With
+// `with_rim` the sum runs over the rim and the new vertices, which makes the
+// patch continue the slope of the surface (umbrella operator twice); without
+// it only over the new vertices, which puts each at the mean of its
+// neighbors (umbrella once, a membrane). `rim_ring_local` and `ring` list,
+// for each rim vertex, its old neighbors on this rim and the positions of
+// the others.
+void fair_patch(FairPatch& patch, const std::vector<std::vector<int>>& rim_ring_local,
+                const std::vector<std::vector<DVec3>>& ring, bool with_rim) {
+    const int unknown_count = static_cast<int>(patch.points.size()) - patch.rim;
+    if (unknown_count <= 0) {
+        return;
+    }
+    std::vector<std::vector<int>> neighbors(patch.points.size());
+    const auto link = [&neighbors](int a, int b) {
+        std::vector<int>& list = neighbors[static_cast<std::size_t>(a)];
+        if (std::find(list.begin(), list.end(), b) == list.end()) {
+            list.push_back(b);
+        }
+    };
+    for (const std::array<int, 3>& t : patch.triangles) {
+        for (int corner = 0; corner < 3; ++corner) {
+            link(t[static_cast<std::size_t>(corner)], t[static_cast<std::size_t>((corner + 1) % 3)]);
+            link(t[static_cast<std::size_t>((corner + 1) % 3)], t[static_cast<std::size_t>(corner)]);
+        }
+    }
+    for (int vertex = 0; vertex < patch.rim; ++vertex) {
+        for (const int other : rim_ring_local[static_cast<std::size_t>(vertex)]) {
+            link(vertex, other);
+        }
+    }
+
+    std::vector<UmbrellaRow> rows;
+    for (int vertex = with_rim ? 0 : patch.rim; vertex < static_cast<int>(patch.points.size()); ++vertex) {
+        const std::vector<int>& list = neighbors[static_cast<std::size_t>(vertex)];
+        const std::vector<DVec3>* outside = vertex < patch.rim ? &ring[static_cast<std::size_t>(vertex)] : nullptr;
+        const std::size_t degree = list.size() + (outside != nullptr ? outside->size() : 0);
+        if (degree == 0) {
+            continue;
+        }
+        const double weight = 1.0 / static_cast<double>(degree);
+        UmbrellaRow row;
+        bool any = false;
+        const auto term = [&](int index, double w) {
+            if (index >= patch.rim) {
+                row.unknowns.emplace_back(index - patch.rim, w);
+                any = true;
+            } else {
+                row.known = add(row.known, scale(patch.points[static_cast<std::size_t>(index)], w));
+            }
+        };
+        for (const int other : list) {
+            term(other, weight);
+        }
+        if (outside != nullptr) {
+            for (const DVec3& point : *outside) {
+                row.known = add(row.known, scale(point, weight));
+            }
+        }
+        term(vertex, -1.0);
+        if (any) {
+            rows.push_back(std::move(row));
+        }
+    }
+
+    // Normal equations (A^T A) x = -A^T b, three right-hand sides.
+    const auto apply = [&](const std::vector<DVec3>& x, std::vector<DVec3>& out) {
+        std::fill(out.begin(), out.end(), DVec3{});
+        for (const UmbrellaRow& row : rows) {
+            DVec3 value;
+            for (const auto& entry : row.unknowns) {
+                value = add(value, scale(x[static_cast<std::size_t>(entry.first)], entry.second));
+            }
+            for (const auto& entry : row.unknowns) {
+                DVec3& target = out[static_cast<std::size_t>(entry.first)];
+                target = add(target, scale(value, entry.second));
+            }
+        }
+    };
+    const std::size_t n = static_cast<std::size_t>(unknown_count);
+    std::vector<double> diagonal(n, 0.0);
+    std::vector<DVec3> rhs(n);
+    for (const UmbrellaRow& row : rows) {
+        for (const auto& entry : row.unknowns) {
+            diagonal[static_cast<std::size_t>(entry.first)] += entry.second * entry.second;
+            DVec3& target = rhs[static_cast<std::size_t>(entry.first)];
+            target = sub(target, scale(row.known, entry.second));
+        }
+    }
+    std::vector<DVec3> x(n);
+    for (std::size_t index = 0; index < n; ++index) {
+        x[index] = patch.points[static_cast<std::size_t>(patch.rim) + index];
+    }
+    std::vector<DVec3> r(n), z(n), p(n), q(n);
+    apply(x, q);
+    for (std::size_t index = 0; index < n; ++index) {
+        r[index] = sub(rhs[index], q[index]);
+    }
+    const auto precondition = [&](const std::vector<DVec3>& in, std::vector<DVec3>& out) {
+        for (std::size_t index = 0; index < n; ++index) {
+            out[index] = diagonal[index] > 0 ? scale(in[index], 1.0 / diagonal[index]) : in[index];
+        }
+    };
+    const auto dots = [&](const std::vector<DVec3>& a, const std::vector<DVec3>& b) {
+        DVec3 total;
+        for (std::size_t index = 0; index < n; ++index) {
+            total.x += a[index].x * b[index].x;
+            total.y += a[index].y * b[index].y;
+            total.z += a[index].z * b[index].z;
+        }
+        return total;
+    };
+    precondition(r, z);
+    p = z;
+    DVec3 rz = dots(r, z);
+    const DVec3 start = dots(rhs, rhs);
+    const double tolerance = 1e-20 * std::max({start.x, start.y, start.z, 1e-300});
+    for (int iteration = 0; iteration < kMaxFairIterations; ++iteration) {
+        const DVec3 rr = dots(r, r);
+        if (rr.x + rr.y + rr.z <= tolerance) {
+            break;
+        }
+        apply(p, q);
+        const DVec3 pq = dots(p, q);
+        const DVec3 alpha{pq.x > 0 ? rz.x / pq.x : 0, pq.y > 0 ? rz.y / pq.y : 0, pq.z > 0 ? rz.z / pq.z : 0};
+        for (std::size_t index = 0; index < n; ++index) {
+            x[index] = add(x[index], DVec3{alpha.x * p[index].x, alpha.y * p[index].y, alpha.z * p[index].z});
+            r[index] = sub(r[index], DVec3{alpha.x * q[index].x, alpha.y * q[index].y, alpha.z * q[index].z});
+        }
+        precondition(r, z);
+        const DVec3 next = dots(r, z);
+        const DVec3 beta{rz.x > 0 ? next.x / rz.x : 0, rz.y > 0 ? next.y / rz.y : 0, rz.z > 0 ? next.z / rz.z : 0};
+        for (std::size_t index = 0; index < n; ++index) {
+            p[index] = add(z[index], DVec3{beta.x * p[index].x, beta.y * p[index].y, beta.z * p[index].z});
+        }
+        rz = next;
+    }
+    for (std::size_t index = 0; index < n; ++index) {
+        if (std::isfinite(x[index].x) && std::isfinite(x[index].y) && std::isfinite(x[index].z)) {
+            patch.points[static_cast<std::size_t>(patch.rim) + index] = x[index];
+        }
+    }
+}
+
+struct Box {
+    DVec3 low{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+              std::numeric_limits<double>::infinity()};
+    DVec3 high{-std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+               -std::numeric_limits<double>::infinity()};
+    void grow(const DVec3& p) {
+        low = DVec3{std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+        high = DVec3{std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    }
+    bool overlaps(const Box& other, double pad) const {
+        return !(high.x < other.low.x - pad || low.x > other.high.x + pad || high.y < other.low.y - pad ||
+                 low.y > other.high.y + pad || high.z < other.low.z - pad || low.z > other.high.z + pad);
+    }
+};
+
+// Worst bend of a patch: the largest angle between the normals of two patch
+// triangles that share an edge, or of a patch triangle and the old face
+// across a rim side. Returns pi when a triangle has no area.
+double patch_worst_bend(const FairPatch& patch, const PreparedLoop& loop) {
+    const int count = patch.rim;
+    std::unordered_map<std::uint64_t, std::vector<std::size_t>> by_edge;
+    std::vector<DVec3> normals;
+    normals.reserve(patch.triangles.size());
+    double worst = 0;
+    double extent = 0;
+    for (const DVec3& p : patch.points) {
+        extent = std::max({extent, std::abs(p.x - patch.points[0].x), std::abs(p.y - patch.points[0].y),
+                           std::abs(p.z - patch.points[0].z)});
+    }
+    const double min_area = 1e-12 * std::max(extent * extent, 1e-300);
+    for (std::size_t index = 0; index < patch.triangles.size(); ++index) {
+        const std::array<int, 3>& t = patch.triangles[index];
+        normals.push_back(local_normal(patch, t));
+        if (!(0.5 * length(normals.back()) > min_area)) {
+            return kPi;
+        }
+        for (int corner = 0; corner < 3; ++corner) {
+            const int a = t[static_cast<std::size_t>(corner)];
+            const int b = t[static_cast<std::size_t>((corner + 1) % 3)];
+            by_edge[undirected_edge_key(a, b)].push_back(index);
+            if (a < count && b < count && (b == (a + 1) % count || a == (b + 1) % count)) {
+                const int low = (b == (a + 1) % count) ? a : b;
+                worst = std::max(worst, dihedral_angle(normals.back(),
+                                                       loop.edge_normals[static_cast<std::size_t>(low)]));
+            }
+        }
+    }
+    for (const auto& entry : by_edge) {
+        if (entry.second.size() == 2) {
+            worst = std::max(worst, dihedral_angle(normals[entry.second[0]], normals[entry.second[1]]));
+        }
+    }
+    return worst;
+}
+
+// No two patch triangles pass through each other, and none passes through a
+// face of the mesh (faces in `removed` are ignored).
+bool patch_is_clear(const FairPatch& patch, const PreparedLoop& loop, const TriangleSoup& soup,
+                    const std::vector<int>& removed) {
+    const auto corner_ids = [&](const std::array<int, 3>& t) {
+        std::array<int, 3> ids{};
+        for (int corner = 0; corner < 3; ++corner) {
+            const int local = t[static_cast<std::size_t>(corner)];
+            // New vertices get ids no mesh vertex has.
+            ids[static_cast<std::size_t>(corner)] =
+                local < patch.rim ? loop.ids[static_cast<std::size_t>(local)] : -1 - local;
+        }
+        return ids;
+    };
+    const auto corner_points = [&](const std::array<int, 3>& t) {
+        return std::array<DVec3, 3>{patch.points[static_cast<std::size_t>(t[0])],
+                                    patch.points[static_cast<std::size_t>(t[1])],
+                                    patch.points[static_cast<std::size_t>(t[2])]};
+    };
+    Box all;
+    std::vector<Box> boxes(patch.triangles.size());
+    for (std::size_t index = 0; index < patch.triangles.size(); ++index) {
+        for (const int corner : patch.triangles[index]) {
+            boxes[index].grow(patch.points[static_cast<std::size_t>(corner)]);
+        }
+        all.grow(boxes[index].low);
+        all.grow(boxes[index].high);
+    }
+    const double pad = 1e-9 * std::max({1.0, all.high.x - all.low.x, all.high.y - all.low.y,
+                                        all.high.z - all.low.z});
+    for (std::size_t first = 0; first < patch.triangles.size(); ++first) {
+        for (std::size_t second = first + 1; second < patch.triangles.size(); ++second) {
+            if (!boxes[first].overlaps(boxes[second], pad)) {
+                continue;
+            }
+            if (triangles_cross(corner_ids(patch.triangles[first]), corner_points(patch.triangles[first]),
+                                corner_ids(patch.triangles[second]), corner_points(patch.triangles[second]))) {
+                return false;
+            }
+        }
+    }
+    for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+        const std::array<int, 3>& ids = soup.faces[static_cast<std::size_t>(face)];
+        std::array<DVec3, 3> q;
+        Box box;
+        for (int corner = 0; corner < 3; ++corner) {
+            q[static_cast<std::size_t>(corner)] =
+                to_dvec(soup.vertices[static_cast<std::size_t>(ids[static_cast<std::size_t>(corner)])]);
+            box.grow(q[static_cast<std::size_t>(corner)]);
+        }
+        if (!box.overlaps(all, pad) || std::find(removed.begin(), removed.end(), face) != removed.end()) {
+            continue;
+        }
+        for (std::size_t index = 0; index < patch.triangles.size(); ++index) {
+            if (box.overlaps(boxes[index], pad) &&
+                triangles_cross(corner_ids(patch.triangles[index]), corner_points(patch.triangles[index]), ids, q)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Refine and fair a patch given in polygon positions. Returns an empty patch
+// when the result is not better than the flat lid or fails a check.
+FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<int, 3>>& lid,
+                       const TriangleSoup& soup, const std::vector<int>& faces_at_rim,
+                       const std::vector<int>& removed) {
+    FairPatch patch;
+    patch.rim = static_cast<int>(loop.ids.size());
+    patch.points = loop.points;
+    patch.triangles = lid;
+    if (patch.rim <= 3) {
+        return {};
+    }
+    std::unordered_map<int, int> local;
+    for (int index = 0; index < patch.rim; ++index) {
+        local[loop.ids[static_cast<std::size_t>(index)]] = index;
+    }
+    // Old neighbors of every rim vertex, and the mean length of its old edges.
+    std::vector<std::vector<int>> ring_local(static_cast<std::size_t>(patch.rim));
+    std::vector<std::vector<DVec3>> ring(static_cast<std::size_t>(patch.rim));
+    std::vector<double> sigma(static_cast<std::size_t>(patch.rim), 0.0);
+    std::vector<std::vector<int>> seen(static_cast<std::size_t>(patch.rim));
+    for (const int face : faces_at_rim) {
+        if (std::find(removed.begin(), removed.end(), face) != removed.end()) {
+            continue;
+        }
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (int corner = 0; corner < 3; ++corner) {
+            const auto found = local.find(corners[static_cast<std::size_t>(corner)]);
+            if (found == local.end()) {
+                continue;
+            }
+            const std::size_t at = static_cast<std::size_t>(found->second);
+            for (int step = 1; step < 3; ++step) {
+                const int other = corners[static_cast<std::size_t>((corner + step) % 3)];
+                if (std::find(seen[at].begin(), seen[at].end(), other) != seen[at].end()) {
+                    continue;
+                }
+                seen[at].push_back(other);
+                const DVec3 point = to_dvec(soup.vertices[static_cast<std::size_t>(other)]);
+                sigma[at] += length(sub(point, patch.points[at]));
+                const auto other_local = local.find(other);
+                if (other_local != local.end()) {
+                    ring_local[at].push_back(other_local->second);
+                } else {
+                    ring[at].push_back(point);
+                }
+            }
+        }
+    }
+    for (int index = 0; index < patch.rim; ++index) {
+        const std::size_t at = static_cast<std::size_t>(index);
+        if (seen[at].empty()) {
+            return {};
+        }
+        sigma[at] /= static_cast<double>(seen[at].size());
+    }
+
+    const double before = patch_worst_bend(patch, loop);
+    refine_patch(patch, sigma, loop);
+    if (static_cast<int>(patch.points.size()) == patch.rim) {
+        return {};  // already as fine as the mesh around it
+    }
+    constexpr double kFold = 3.0 * kPi / 4.0;
+    // First the smooth continuation (umbrella twice, rim included); if that
+    // folds, the plain membrane (umbrella once, new vertices only), which
+    // cannot overshoot.
+    for (const bool with_rim : {true, false}) {
+        FairPatch trial = patch;
+        fair_patch(trial, ring_local, ring, with_rim);
+        for (int pass = 0; pass < 3; ++pass) {
+            relax_patch(trial, loop);
+            improve_bends(trial, loop);
+            fair_patch(trial, ring_local, ring, with_rim);
+        }
+        const double after = patch_worst_bend(trial, loop);
+        if (after < before && after <= kFold && patch_is_clear(trial, loop, soup, removed)) {
+            return trial;
+        }
+    }
+    return {};
+}
+
 void skip_loop(RepairReport& report, int edge_count, const char* reason) {
     SkippedBoundary skipped;
     skipped.edge_count = edge_count;
@@ -1849,6 +2484,7 @@ std::vector<bool> detail::apply_hole_patches(HalfedgeMesh& mesh,
     std::vector<bool> applied(patches.size(), true);
     const TriangleSoup original = mesh.to_soup();
     const int skipped = mesh.skipped_degenerate_face_count();
+    const int original_vertices = static_cast<int>(original.vertices.size());
     bool modified = false;
     // Each round applies every patch still marked as applied. When one cannot
     // be inserted, it is unmarked and the round is redone from the original
@@ -1911,11 +2547,19 @@ std::vector<bool> detail::apply_hole_patches(HalfedgeMesh& mesh,
             if (!applied[patch]) {
                 continue;
             }
+            // Indices from the original vertex count on are this patch's
+            // new vertices, in order.
+            const int first_new = mesh.vertex_count();
+            for (const Vec3& point : patches[patch].new_vertices) {
+                mesh.add_vertex(point);
+            }
+            const auto id_of = [&](int vertex) {
+                return vertex < original_vertices ? remap[static_cast<std::size_t>(vertex)]
+                                                  : first_new + vertex - original_vertices;
+            };
             for (const std::array<int, 3>& triangle : patches[patch].triangles) {
                 // A dropped vertex maps to -1, which add_triangle rejects.
-                if (!mesh.add_triangle(remap[static_cast<std::size_t>(triangle[0])],
-                                       remap[static_cast<std::size_t>(triangle[1])],
-                                       remap[static_cast<std::size_t>(triangle[2])])) {
+                if (!mesh.add_triangle(id_of(triangle[0]), id_of(triangle[1]), id_of(triangle[2]))) {
                     applied[patch] = false;
                     failed = true;
                     break;
@@ -2016,6 +2660,41 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             reason = "cannot triangulate boundary";
             continue;
         }
+        if (loop.vertices.size() > 3) {
+            // Add interior vertices and let the patch follow the surface.
+            std::unordered_map<int, int> position_of;
+            for (int at = 0; at < static_cast<int>(prepared.ids.size()); ++at) {
+                position_of[prepared.ids[static_cast<std::size_t>(at)]] = at;
+            }
+            std::vector<std::array<int, 3>> lid;
+            for (const std::array<int, 3>& t : patch.triangles) {
+                lid.push_back({position_of.at(t[0]), position_of.at(t[1]), position_of.at(t[2])});
+            }
+            std::vector<int> faces_at_rim;
+            for (const int vertex : loop.vertices) {
+                const auto found = rim_faces.at_vertex.find(vertex);
+                if (found != rim_faces.at_vertex.end()) {
+                    faces_at_rim.insert(faces_at_rim.end(), found->second.begin(), found->second.end());
+                }
+            }
+            std::sort(faces_at_rim.begin(), faces_at_rim.end());
+            faces_at_rim.erase(std::unique(faces_at_rim.begin(), faces_at_rim.end()), faces_at_rim.end());
+            const FairPatch smooth = smooth_patch(prepared, lid, soup, faces_at_rim, patch.spike_faces);
+            if (!smooth.triangles.empty()) {
+                const int base = static_cast<int>(positions.size());
+                const auto id_of = [&](int at) {
+                    return at < smooth.rim ? prepared.ids[static_cast<std::size_t>(at)] : base + at - smooth.rim;
+                };
+                patch.triangles.clear();
+                for (const std::array<int, 3>& t : smooth.triangles) {
+                    patch.triangles.push_back({id_of(t[0]), id_of(t[1]), id_of(t[2])});
+                }
+                for (std::size_t at = static_cast<std::size_t>(smooth.rim); at < smooth.points.size(); ++at) {
+                    const DVec3& point = smooth.points[at];
+                    patch.new_vertices.push_back(Vec3{point.x, point.y, point.z});
+                }
+            }
+        }
         patches.push_back(std::move(patch));
         patch_loop.push_back(index);
     }
@@ -2031,6 +2710,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
         report.holes_filled += 1;
         report.faces_added += static_cast<int>(patches[patch].triangles.size());
         report.rim_spike_faces_removed += static_cast<int>(patches[patch].spike_faces.size());
+        report.vertices_added += static_cast<int>(patches[patch].new_vertices.size());
         if (index == largest) {
             filled_largest = true;
         }
