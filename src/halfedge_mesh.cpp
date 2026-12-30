@@ -467,6 +467,14 @@ std::vector<HalfedgeMesh::BoundaryLoop> HalfedgeMesh::boundary_loops() const {
     return loops;
 }
 
+int HalfedgeMesh::add_vertex(const Vec3& position) {
+    if (vertices_.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error("too many vertices");
+    }
+    vertices_.push_back(Vertex{position.x, position.y, position.z, -1});
+    return static_cast<int>(vertices_.size()) - 1;
+}
+
 bool HalfedgeMesh::add_triangle(int v0, int v1, int v2) {
     const int vertex_n = static_cast<int>(vertices_.size());
     if (v0 < 0 || v1 < 0 || v2 < 0 || v0 >= vertex_n || v1 >= vertex_n || v2 >= vertex_n) {

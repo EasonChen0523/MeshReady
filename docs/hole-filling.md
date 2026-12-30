@@ -86,9 +86,19 @@ The strip is removed only if afterwards the mesh has exactly one boundary loop f
 
 The report counts these as `edge_strips_removed` and `edge_strip_faces_removed`, and lists each strip in `edge_strips` with the hole's edge count, the faces removed, and the `min` and `max` corners of the removed faces in file units. Such a hole is neither filled nor skipped, so `holes_filled + holes_skipped + edge_strips_removed` equals `boundary_loops_found`. The viewer lists the strips under "Edge strips removed" with a Show button that outlines where each one was.
 
-## Not in this pass
+## Following the surface
 
-Liepa 2003 also splits the new triangles until their edges are comparable to the surrounding mesh, then fairs only the new interior vertices. Those steps are not implemented. No interior vertex is added, and no existing vertex is moved. `vertices_added` stays 0.
+A patch made only of rim vertices is a flat lid. On a curved surface, such as a cusp or the side of a tooth, the lid meets the old faces at a crease, and a rim vertex that sticks out pulls long triangles across the hole that fold inside the patch. After triangulation, every hole of more than three edges gets a second, smooth patch, built in the steps of Liepa 2003:
+
+1. Refine. A triangle is split at its centroid when the centroid is more than 1/sqrt(2) of the local edge length away from each corner. The local edge length of a rim vertex is the mean length of its old edges; a new vertex takes the mean of the triangle it splits. After each round of splits, inner edges are flipped where the two angles opposite them add up to more than 180 degrees. Rim sides never change.
+2. Fair. The new vertices are moved so that the umbrella operator (the mean of a vertex's neighbors minus the vertex) applied twice is as small as possible over the patch. Rim vertices take part with their whole neighborhood, old faces and patch together, which carries the slope of the surface into the patch. They and every old vertex stay where they are.
+3. Clean up. Inner edges are flipped where that lowers the worst bend of the two triangles and their neighbors, then the patch is faired again, three times.
+
+Bend means the angle between the normals of two faces that share an edge: 0 is flat, 180 is folded back. The smooth patch replaces the lid only when its sharpest bend, against the old faces or inside, is lower than the lid's, at most 135 degrees, and no patch triangle passes through another or through a face of the mesh. If fairing in step 2 fails those checks, the patch is tried once more with the plain umbrella operator on the new vertices only, which puts each at the mean of its neighbors and cannot overshoot. If both fail, the lid is kept. So a hole that was filled is still filled, and a flat hole keeps exactly the faces it had: its lid does not bend, and nothing can bend less.
+
+The report counts the new vertices in `vertices_added`. They come after the old vertices in the output, whose indices and positions do not change, and the patch faces are still the last faces and marked as added. A rim vertex that sticks out of the surface keeps its place, so the patch can only round off the bend around it, not remove it. A hole of three edges keeps its single triangle.
+
+At most 8192 new vertices are added to one hole.
 
 ## Repeated runs
 

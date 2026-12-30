@@ -1613,6 +1613,226 @@ void test_edge_strip_in_report_json() {
     EXPECT(text.find("{\"hole_edges\": 18, \"faces\": 17, \"min\": [") != std::string::npos);
 }
 
+// --- Patches on curved surfaces ---------------------------------------------
+
+struct BumpHole {
+    double height = 1.5;  // of a round bump of width 1 (Gaussian sigma)
+    double hole_x = 0;    // hole centre, on the bump's axis by default
+    double radius = 1.0;  // faces whose centre is closer than this are removed
+    double raise = 0;     // lift one rim vertex by this much
+    std::uint64_t seed = 0;
+};
+
+// A round bump, like a cusp, on a 32 x 32 grid of cell 0.25 with every inner
+// vertex moved by up to a quarter cell, and a round hole cut into it. With
+// `raise`, the rim vertex nearest (hole_x + radius, 0) sticks up out of the
+// surface: the sharp rim corner a noisy scan leaves at a hole.
+TriangleSoup make_bump_hole(const BumpHole& hole) {
+    constexpr int kCells = 32;
+    constexpr double kCell = 0.25;
+    constexpr double kHalf = kCells * kCell / 2;
+    TriangleSoup soup;
+    for (int j = 0; j <= kCells; ++j) {
+        for (int i = 0; i <= kCells; ++i) {
+            const bool inner = i > 0 && i < kCells && j > 0 && j < kCells;
+            const double x = -kHalf + i * kCell + (inner ? 0.25 * kCell * hashed_unit(hole.seed, i, j, 0) : 0.0);
+            const double y = -kHalf + j * kCell + (inner ? 0.25 * kCell * hashed_unit(hole.seed, i, j, 1) : 0.0);
+            const double z = hole.height * std::exp(-(x * x + y * y) / 2);
+            soup.vertices.push_back(Vec3{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
+        }
+    }
+    const auto index_of = [](int i, int j) { return j * (kCells + 1) + i; };
+    for (int j = 0; j < kCells; ++j) {
+        for (int i = 0; i < kCells; ++i) {
+            const int a = index_of(i, j);
+            const int b = index_of(i + 1, j);
+            const int c = index_of(i + 1, j + 1);
+            const int d = index_of(i, j + 1);
+            const std::array<std::array<int, 3>, 2> cell =
+                (i + j) % 2 != 0 ? std::array<std::array<int, 3>, 2>{{{a, b, c}, {a, c, d}}}
+                                 : std::array<std::array<int, 3>, 2>{{{a, b, d}, {b, c, d}}};
+            for (const std::array<int, 3>& face : cell) {
+                double cx = 0;
+                double cy = 0;
+                for (const int vertex : face) {
+                    cx += soup.vertices[static_cast<std::size_t>(vertex)].x / 3;
+                    cy += soup.vertices[static_cast<std::size_t>(vertex)].y / 3;
+                }
+                if (std::hypot(cx - hole.hole_x, cy) >= hole.radius) {
+                    soup.faces.push_back(face);
+                }
+            }
+        }
+    }
+    if (hole.raise != 0) {
+        std::vector<int> faces_at(soup.vertices.size(), 0);
+        for (const std::array<int, 3>& face : soup.faces) {
+            for (const int vertex : face) {
+                ++faces_at[static_cast<std::size_t>(vertex)];
+            }
+        }
+        int best = -1;
+        double best_distance = 1e9;
+        for (std::size_t vertex = 0; vertex < soup.vertices.size(); ++vertex) {
+            const Vec3& p = soup.vertices[vertex];
+            const double from_centre = std::hypot(p.x - hole.hole_x, p.y);
+            const double from_target = std::hypot(p.x - (hole.hole_x + hole.radius), p.y);
+            if (faces_at[vertex] > 0 && from_centre < hole.radius + 0.7 * kCell && from_target < best_distance) {
+                best = static_cast<int>(vertex);
+                best_distance = from_target;
+            }
+        }
+        soup.vertices[static_cast<std::size_t>(best)].z += static_cast<float>(hole.raise);
+    }
+    return soup;
+}
+
+// Sharpest bend, in degrees, between two faces that share an edge where at
+// least one of them is among the last `added` faces: the patch against
+// itself and against the faces around the hole.
+double patch_bend_degrees(const TriangleSoup& soup, int added) {
+    const int first = static_cast<int>(soup.faces.size()) - added;
+    std::vector<std::pair<std::uint64_t, int>> edges;
+    for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int lo = std::min(corners[corner], corners[(corner + 1) % 3]);
+            const int hi = std::max(corners[corner], corners[(corner + 1) % 3]);
+            edges.push_back({(static_cast<std::uint64_t>(static_cast<std::uint32_t>(lo)) << 32) |
+                                 static_cast<std::uint32_t>(hi),
+                             face});
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    double worst = 0;
+    for (std::size_t index = 0; index + 1 < edges.size(); ++index) {
+        if (edges[index].first != edges[index + 1].first) {
+            continue;
+        }
+        const int left = edges[index].second;
+        const int right = edges[index + 1].second;
+        if (left < first && right < first) {
+            continue;
+        }
+        const DPoint a = normal_of(soup, soup.faces[static_cast<std::size_t>(left)]);
+        const DPoint b = normal_of(soup, soup.faces[static_cast<std::size_t>(right)]);
+        const double cosine = std::max(-1.0, std::min(1.0, dot_of(a, b) / (norm_of(a) * norm_of(b))));
+        worst = std::max(worst, std::acos(cosine) * 180.0 / 3.14159265358979323846);
+    }
+    return worst;
+}
+
+// The old vertices keep their positions and indices; new ones come after.
+bool keeps_old_vertices(const TriangleSoup& before, const TriangleSoup& after) {
+    return after.vertices.size() >= before.vertices.size() &&
+           std::equal(before.vertices.begin(), before.vertices.end(), after.vertices.begin());
+}
+
+void expect_fills_bump(const BumpHole& hole, double max_bend, double& bend) {
+    const TriangleSoup soup = make_bump_hole(hole);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.outer_boundaries_kept, 1);
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT_EQ(static_cast<int>(after.vertices.size()),
+              static_cast<int>(soup.vertices.size()) + report.vertices_added);
+    EXPECT(keeps_old_vertices(soup, after));
+    EXPECT(keeps_all_faces(soup, after));
+    expect_consistent_orientation(after);
+    expect_clean_patch(after, report.faces_added);
+    bend = patch_bend_degrees(after, report.faces_added);
+    if (!(bend < max_bend)) {
+        std::cerr << "bump height " << hole.height << " hole at " << hole.hole_x << " radius " << hole.radius
+                  << " raise " << hole.raise << " seed " << hole.seed << ": patch bends " << bend
+                  << " degrees, limit " << max_bend << "\n";
+        ++g_failures;
+    }
+    expect_idempotent(mesh, 128);
+}
+
+// A hole on top of a cusp. The flat lid made of rim vertices alone meets the
+// surface at a sharp crease. The patch now gets interior vertices placed so
+// that it continues the bump; nothing outside the hole moves.
+void test_patch_follows_curved_surface() {
+    const TriangleSoup soup = make_bump_hole(BumpHole{});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT(report.vertices_added > 0);
+    double bend = 0;
+    expect_fills_bump(BumpHole{}, 25, bend);
+}
+
+// A hole on the side of the cusp, where the lid also tilts against the slope.
+void test_patch_on_slope_follows_surface() {
+    BumpHole hole;
+    hole.hole_x = 1.0;
+    hole.radius = 0.9;
+    double bend = 0;
+    expect_fills_bump(hole, 33, bend);
+}
+
+// One rim vertex sticks up. The flat lid ran long triangles up to it and
+// folded sharply inside the patch, a spike (126 degrees here). The faces
+// around that vertex already bend by about 100 degrees, so the patch cannot
+// do much better than that.
+void test_patch_under_raised_rim_vertex() {
+    BumpHole hole;
+    hole.height = 0;
+    hole.radius = 0.9;
+    hole.raise = 0.75;
+    double bend = 0;
+    expect_fills_bump(hole, 115, bend);
+}
+
+// A flat hole keeps its flat lid: no vertex is added and the faces are the
+// same as before this change.
+void test_flat_hole_keeps_its_lid() {
+    BumpHole hole;
+    hole.height = 0;
+    const TriangleSoup soup = make_bump_hole(hole);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.vertices_added, 0);
+    EXPECT(mesh.to_soup().vertices == soup.vertices);
+}
+
+// Many bumps, holes and seeds: every hole closes with a clean patch, the
+// surface around it is unchanged, no patch folds sharply, and on average the
+// patches bend much less than the flat lids did (50 degrees on average,
+// 115 at worst, for these 36 holes).
+void test_curved_patches_stay_smooth() {
+    double total = 0;
+    int cases = 0;
+    for (const double height : {1.0, 1.5, 2.5}) {
+        for (const double hole_x : {0.0, 0.8}) {
+            for (const double radius : {0.8, 1.3}) {
+                for (std::uint64_t seed = 1; seed <= 3; ++seed) {
+                    BumpHole hole;
+                    hole.height = height;
+                    hole.hole_x = hole_x;
+                    hole.radius = radius;
+                    hole.seed = seed;
+                    double bend = 0;
+                    expect_fills_bump(hole, 90, bend);
+                    total += bend;
+                    ++cases;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(cases, 36);
+    const double mean = total / cases;
+    if (!(mean < 35)) {
+        std::cerr << "curved patches bend " << mean << " degrees on average, limit 35\n";
+        ++g_failures;
+    }
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -1653,6 +1873,11 @@ int main() {
     test_curled_edge_strip_is_removed();
     test_wide_edge_strip_is_kept();
     test_edge_strip_in_report_json();
+    test_patch_follows_curved_surface();
+    test_patch_on_slope_follows_surface();
+    test_patch_under_raised_rim_vertex();
+    test_flat_hole_keeps_its_lid();
+    test_curved_patches_stay_smooth();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;
