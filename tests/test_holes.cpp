@@ -878,24 +878,27 @@ void test_spike_fold_threshold() {
     struct Case {
         double degrees;
         double height;
-        int removed;
+        int removed;  // as a rim spike
+        int flap;     // as a rim flap (more than 90 degrees, and the patch bends less without it)
     };
     const Case cases[] = {
-        {0, 0.4, 0},    {90, 0.4, 0},    {120, 0.4, 0},  {134, 0.4, 0},
-        {136, 0.4, 1},  {180, 0.4, 1},
-        {0, 0.01, 0},     // flat needle: stays
-        {170, 0.01, 1},   // folded needle: goes
-        {180, 1e-4, 0},   // too thin for its normal to be trusted: stays
+        {0, 0.4, 0, 0},    {90, 0.4, 0, 0},    {120, 0.4, 0, 1},  {134, 0.4, 0, 1},
+        {136, 0.4, 1, 0},  {180, 0.4, 1, 0},
+        {0, 0.01, 0, 0},     // flat needle: stays
+        {170, 0.01, 1, 0},   // folded needle: goes
+        {180, 1e-4, 0, 0},   // too thin for its normal to be trusted: stays
     };
     for (const Case& item : cases) {
         const TriangleSoup soup = make_spike_at_angle(item.degrees, item.height);
         HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
         const RepairReport report = meshready::fill_small_holes(mesh, 16);
         EXPECT_EQ(report.rim_spike_faces_removed, item.removed);
+        EXPECT_EQ(report.rim_flap_faces_removed, item.flap);
+        EXPECT_EQ(report.rim_flaps_removed, item.flap);
         EXPECT_EQ(report.holes_filled, 1);
-        EXPECT_EQ(keeps_all_faces(soup, mesh.to_soup()), item.removed == 0);
+        EXPECT_EQ(keeps_all_faces(soup, mesh.to_soup()), item.removed + item.flap == 0);
         EXPECT_EQ(mesh.face_count(),
-                  static_cast<int>(soup.faces.size()) - item.removed + report.faces_added);
+                  static_cast<int>(soup.faces.size()) - item.removed - item.flap + report.faces_added);
         expect_consistent_orientation(mesh.to_soup());
     }
 }
@@ -1833,6 +1836,170 @@ void test_curved_patches_stay_smooth() {
     }
 }
 
+// --- Rim flaps and slivers --------------------------------------------------
+
+// A hole edge a -> b as the face beside it holds it, the one nearest the
+// point (x, y) among the edges of the hole around (hole_x, 0).
+std::array<int, 3> hole_edge_near(const TriangleSoup& soup, double hole_x, double radius, double x, double y) {
+    std::vector<std::pair<std::uint64_t, std::array<int, 3>>> halfedges;
+    for (const std::array<int, 3>& face : soup.faces) {
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int a = face[corner];
+            const int b = face[(corner + 1) % 3];
+            const int lo = std::min(a, b);
+            const int hi = std::max(a, b);
+            halfedges.push_back({(static_cast<std::uint64_t>(static_cast<std::uint32_t>(lo)) << 32) |
+                                     static_cast<std::uint32_t>(hi),
+                                 {a, b, face[(corner + 2) % 3]}});
+        }
+    }
+    std::sort(halfedges.begin(), halfedges.end(),
+              [](const auto& left, const auto& right) { return left.first < right.first; });
+    std::array<int, 3> best{-1, -1, -1};
+    double best_distance = 1e9;
+    for (std::size_t index = 0; index < halfedges.size(); ++index) {
+        const bool single = (index == 0 || halfedges[index - 1].first != halfedges[index].first) &&
+                            (index + 1 == halfedges.size() || halfedges[index + 1].first != halfedges[index].first);
+        if (!single) {
+            continue;
+        }
+        const std::array<int, 3>& edge = halfedges[index].second;
+        const Vec3& a = soup.vertices[static_cast<std::size_t>(edge[0])];
+        const Vec3& b = soup.vertices[static_cast<std::size_t>(edge[1])];
+        const double mx = (a.x + b.x) / 2;
+        const double my = (a.y + b.y) / 2;
+        if (std::hypot(mx - hole_x, my) > radius + 0.5) {
+            continue;  // the outer boundary
+        }
+        const double distance = std::hypot(mx - x, my - y);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = edge;
+        }
+    }
+    return best;  // a, b and the third corner of the face that holds a -> b
+}
+
+// Stand a flap of two triangles on the hole edge nearest (x, y): a strip one
+// edge long and `height` wide, turned `degrees` away from continuing the
+// surface into the hole (90 stands upright, 180 lies back on the surface).
+TriangleSoup add_rim_flap(TriangleSoup soup, const BumpHole& hole, double x, double y, double degrees,
+                          double height) {
+    const std::array<int, 3> edge = hole_edge_near(soup, hole.hole_x, hole.radius, x, y);
+    const DPoint a = point_of(soup, edge[0]);
+    const DPoint b = point_of(soup, edge[1]);
+    const DPoint c = point_of(soup, edge[2]);
+    const DPoint along = minus(b, a);
+    DPoint up = cross_of(along, minus(c, a));  // the face's normal
+    up = DPoint{up.x / norm_of(up), up.y / norm_of(up), up.z / norm_of(up)};
+    DPoint into = cross_of(up, along);  // away from c, into the hole
+    if (dot_of(into, minus(c, a)) > 0) {
+        into = DPoint{-into.x, -into.y, -into.z};
+    }
+    into = DPoint{into.x / norm_of(into), into.y / norm_of(into), into.z / norm_of(into)};
+    const double angle = degrees * 3.14159265358979323846 / 180.0;
+    const DPoint lean{height * (into.x * std::cos(angle) + up.x * std::sin(angle)),
+                      height * (into.y * std::cos(angle) + up.y * std::sin(angle)),
+                      height * (into.z * std::cos(angle) + up.z * std::sin(angle))};
+    const int p = static_cast<int>(soup.vertices.size());
+    soup.vertices.push_back(Vec3{static_cast<float>(a.x + lean.x), static_cast<float>(a.y + lean.y),
+                                 static_cast<float>(a.z + lean.z)});
+    soup.vertices.push_back(Vec3{static_cast<float>(b.x + lean.x), static_cast<float>(b.y + lean.y),
+                                 static_cast<float>(b.z + lean.z)});
+    soup.faces.push_back({edge[1], edge[0], p});
+    soup.faces.push_back({edge[1], p, p + 1});
+    return soup;
+}
+
+// A flap of two faces stands up on the rim of a hole in a flat surface.
+// A rim spike is one face with a free corner, so this was not one, and the
+// patch had to meet it at a sharp bend. Now the flap goes and the hole is
+// closed flat.
+void test_rim_flap_is_taken_off() {
+    BumpHole hole;
+    hole.height = 0;
+    const TriangleSoup base = make_bump_hole(hole);
+    const TriangleSoup soup = add_rim_flap(base, hole, 1.0, 0.0, 110, 0.25);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT_EQ(report.rim_flaps_removed, 1);
+    EXPECT_EQ(report.rim_flap_faces_removed, 2);
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const TriangleSoup after = mesh.to_soup();
+    // Everything but the flap is kept; the flap's own two corners go.
+    EXPECT(keeps_all_faces(base, after));
+    EXPECT_EQ(static_cast<int>(after.faces.size()), static_cast<int>(soup.faces.size()) - 2 + report.faces_added);
+    expect_consistent_orientation(after);
+    expect_clean_patch(after, report.faces_added);
+    const double bend = patch_bend_degrees(after, report.faces_added);
+    if (!(bend < 10)) {
+        std::cerr << "flat hole without its flap: patch bends " << bend << " degrees\n";
+        ++g_failures;
+    }
+    expect_idempotent(mesh, 128);
+}
+
+// The same on a cusp, flaps at several angles. Upright and leaning back
+// they go; one that just continues the surface (40 degrees) stays.
+void test_rim_flaps_on_curved_surface() {
+    for (const double degrees : {40.0, 100.0, 150.0}) {
+        const BumpHole hole;
+        const TriangleSoup base = make_bump_hole(hole);
+        const TriangleSoup soup = add_rim_flap(base, hole, 1.0, 0.0, degrees, 0.25);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(report.holes_filled, 1);
+        const int expected = degrees > 90 ? 2 : 0;
+        EXPECT_EQ(report.rim_spike_faces_removed + report.rim_flap_faces_removed, expected);
+        const TriangleSoup after = mesh.to_soup();
+        EXPECT(keeps_all_faces(base, after));
+        EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+        expect_consistent_orientation(after);
+        if (expected > 0) {
+            expect_clean_patch(after, report.faces_added);
+            const double bend = patch_bend_degrees(after, report.faces_added);
+            if (!(bend < 30)) {
+                std::cerr << "cusp without a " << degrees << " degree flap: patch bends " << bend << " degrees\n";
+                ++g_failures;
+            }
+        }
+    }
+}
+
+// A sliver on the rim: a face far too thin to see, folded back, whose normal
+// points anywhere. It is too thin to be taken off as a spike, and the
+// smooth patch used to be measured against it and given up for the flat lid.
+// Slivers are now left out of that measure.
+void test_rim_sliver_does_not_block_smooth_patch() {
+    const BumpHole hole;
+    TriangleSoup soup = make_bump_hole(hole);
+    const std::array<int, 3> edge = hole_edge_near(soup, hole.hole_x, hole.radius, 1.0, 0.0);
+    const DPoint a = point_of(soup, edge[0]);
+    const DPoint b = point_of(soup, edge[1]);
+    const DPoint c = point_of(soup, edge[2]);
+    // Tip 1/10000 of the edge length off its middle, towards the face that
+    // holds the edge: the sliver lies folded over that face.
+    const DPoint middle{(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2};
+    const DPoint towards = minus(c, middle);
+    const double step = 1e-4 * norm_of(minus(b, a)) / norm_of(towards);
+    soup.vertices.push_back(Vec3{static_cast<float>(middle.x + step * towards.x),
+                                 static_cast<float>(middle.y + step * towards.y),
+                                 static_cast<float>(middle.z + step * towards.z)});
+    soup.faces.push_back({edge[1], edge[0], static_cast<int>(soup.vertices.size()) - 1});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.rim_spike_faces_removed, 0);
+    EXPECT(report.vertices_added > 0);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT(keeps_all_faces(soup, after));
+    EXPECT(keeps_old_vertices(soup, after));
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -1878,6 +2045,9 @@ int main() {
     test_patch_under_raised_rim_vertex();
     test_flat_hole_keeps_its_lid();
     test_curved_patches_stay_smooth();
+    test_rim_flap_is_taken_off();
+    test_rim_flaps_on_curved_surface();
+    test_rim_sliver_does_not_block_smooth_patch();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

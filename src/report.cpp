@@ -160,6 +160,8 @@ std::string stats_report_json(const StatsReport& report) {
         out << "      \"faces_added\": " << fill.faces_added << ",\n";
         out << "      \"vertices_added\": " << fill.vertices_added << ",\n";
         out << "      \"rim_spike_faces_removed\": " << fill.rim_spike_faces_removed << ",\n";
+        out << "      \"rim_flaps_removed\": " << fill.rim_flaps_removed << ",\n";
+        out << "      \"rim_flap_faces_removed\": " << fill.rim_flap_faces_removed << ",\n";
         out << "      \"edge_strips_removed\": " << fill.edge_strips_removed << ",\n";
         out << "      \"edge_strip_faces_removed\": " << fill.edge_strip_faces_removed << ",\n";
         out << "      \"edge_strips\": [";

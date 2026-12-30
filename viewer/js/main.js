@@ -1087,6 +1087,8 @@ function showReport(text, filename, extras = null) {
                 ["holes_skipped", "Holes skipped"],
                 ["faces_added", "Faces added"],
                 ["rim_spike_faces_removed", "Rim spikes removed"],
+                ["rim_flaps_removed", "Rim flaps removed"],
+                ["rim_flap_faces_removed", "Rim flap faces removed"],
                 ["edge_strips_removed", "Edge strips removed"],
                 ["edge_strip_faces_removed", "Edge strip faces removed"],
                 ["vertices_added", "Vertices added"],

@@ -374,6 +374,14 @@ function diagnose(mesh) {
     assert(info.count === 1, `folded patch count ${info.count}`);
     assert(Math.abs(info.patches[0].rimBend - 90) < 1e-6, `rim bend ${info.patches[0].rimBend}`);
     assert(Math.abs(info.patches[0].innerBend) < 1e-6, `inner bend ${info.patches[0].innerBend}`);
+
+    // A sliver folded back over the wall (height 1/1000 of its edge) is
+    // left out: the 90 degree bend to the flat part is still the sharpest.
+    const withSliver = new Float32Array([...positions, 1, 0.001, 0.5]);
+    const sliverIndices = new Uint32Array([...indices, 4, 1, 6]);
+    const sliverAdded = new Uint8Array([0, 0, 1, 1, 0]);
+    const sliver = addedPatches(withSliver, sliverIndices, sliverAdded);
+    assert(Math.abs(sliver.patches[0].rimBend - 90) < 1e-6, `rim bend beside a sliver ${sliver.patches[0].rimBend}`);
 }
 
 // 4. The same through the real parse worker, from a PLY with a degenerate

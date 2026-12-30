@@ -129,7 +129,7 @@ In Chromium, a file opened in the viewer can stay on "Parsing…" or show "Parsi
 
 ### Other limits
 
-- A hole patch is refined and faired so that it follows the surface around it, but only when that lowers its sharpest bend and the result passes the patch checks; otherwise it stays a flat lid of rim vertices (see `docs/hole-filling.md`). A rim vertex that sticks far out of the surface still leaves a sharp bend, because rim vertices never move.
+- A hole patch is refined and faired so that it follows the surface around it, but only when that lowers its sharpest bend and the result passes the patch checks; otherwise it stays a flat lid of rim vertices (see `docs/hole-filling.md`). A rim vertex that sticks far out of the surface still leaves a sharp bend, because rim vertices never move. Small flaps of one to three faces that stand up or fold back at a hole are taken off when the patch then bends clearly less; this is the one way besides rim spikes and thin edge strips in which hole filling removes old faces.
 - Loops of more than 512 edges, and loops that touch non-manifold geometry, are never filled.
 - `closed_shell: yes` means no boundary loops and no non-manifold edges. The tool does not check for self-intersections or overlapping solids: the two coincident tetrahedra above report `yes` before repair.
 - Binary output stores float32 coordinates unless `--double` is set for PLY.
@@ -210,7 +210,7 @@ The epsilon is in the units of the file, and the default assumes millimetres. Th
 
 A mesh without edges (a point cloud) is always `ok`.
 
-`--fill-holes` is off by default. `128` fills holes of up to 128 boundary edges and leaves longer boundaries unchanged. Rim faces folded sharply back over their neighbor (more than 135 degrees between normals) are removed from the holes that get filled, and reported as `rim_spike_faces_removed`; flat slivers stay. A hole that still cannot be triangulated, and is cut off from the outer edge only by a thin strip of at most three rows of faces, is opened into the outer edge by removing that strip; this is reported as `edge_strips_removed`, `edge_strip_faces_removed` and `edge_strips` (where each strip was). See `docs/hole-filling.md`.
+`--fill-holes` is off by default. `128` fills holes of up to 128 boundary edges and leaves longer boundaries unchanged. Rim faces folded sharply back over their neighbor (more than 135 degrees between normals) are removed from the holes that get filled, and reported as `rim_spike_faces_removed`; flat slivers stay. Small flaps of one to three faces that bend more than 90 degrees from the surface on every side are removed when the patch then bends at least 10 degrees less, reported as `rim_flaps_removed` and `rim_flap_faces_removed`. A hole that still cannot be triangulated, and is cut off from the outer edge only by a thin strip of at most three rows of faces, is opened into the outer edge by removing that strip; this is reported as `edge_strips_removed`, `edge_strip_faces_removed` and `edge_strips` (where each strip was). See `docs/hole-filling.md`.
 
 `--remove-small-components <n>` removes every connected component with fewer than `n` faces. `1` or less removes nothing. With `--keep-largest` it keeps only the largest component instead (ties go to the lowest face index) and the `<n>` value is ignored. Removal runs before hole filling.
 
