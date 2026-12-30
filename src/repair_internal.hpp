@@ -16,6 +16,10 @@ struct HolePatch {
     std::vector<std::array<int, 3>> triangles;
     // Folded rim spikes to delete first. No other patch uses their tips.
     std::vector<int> spike_faces;
+    // How many of the faces at the end of spike_faces are rim flaps, and in
+    // how many flaps.
+    int flap_faces = 0;
+    int flaps = 0;
     // New interior vertices. A corner index n + k, where n is the vertex
     // count of the mesh before the pass, is new_vertices[k].
     std::vector<Vec3> new_vertices;

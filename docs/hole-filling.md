@@ -76,6 +76,23 @@ As a second guard, a patch triangle may not use an edge the mesh already has as 
 
 Removing a full ring of faces around every hole was tried as an alternative and made results worse on a real intraoral scan: holes grew past the threshold, neighboring holes merged, a small island was cut off, and new non-manifold vertices caused more holes to be skipped.
 
+## Rim flaps
+
+A scan can also leave a small flap at a hole: one to three faces, joined by edges, that stand up from the surface or fold back over it. A patch has to meet the flap, so it creases or becomes a spike however it is shaped, and a flat lid against a flap that leans back can pass through the mesh. A flap is a group of up to three faces where:
+
+- at least one face lies on the hole, after rim spikes are taken off,
+- every edge from the group to a face outside it bends by more than 90 degrees, so the group stands up or folds back on every side,
+- no face in the group or beside it is a sliver (see below), touches a non-manifold edge, or has a corner on another boundary loop,
+- taking the group off leaves one simple loop.
+
+Each hole loses at most 12 faces this way. The hole is patched twice, with and without its flaps, and the flaps go only when the patch without them passes the clean check (no fold over 135 degrees, nothing crossed) and its sharpest bend is at least 10 degrees lower. Otherwise the hole keeps them. A single face with a free corner that folds back more than 135 degrees is still a rim spike, as above; one that stands between 90 and 135 degrees can now go as a flap of one face. A hole that cannot be triangulated keeps its flaps and goes on to the thin-strip step.
+
+The report counts `rim_flaps_removed` and `rim_flap_faces_removed`, apart from `rim_spike_faces_removed`. The flaps' own corners are dropped when no other face uses them.
+
+## Slivers
+
+A face whose height is under 5% of its longest edge is a sliver: too thin to see, and its normal can point anywhere, so it can look folded back by 170 degrees while the surface looks smooth. When a smooth patch is judged, bends against an old sliver on the rim are not counted, and the check that nothing is crossed passes over rim slivers and the faces next to them: a sliver folded over its neighbor puts a rim corner a hair inside that neighbor, so every patch from that corner overlaps it by the sliver's width. Patch triangles are always counted. The viewer's Bend at rim and Bend inside leave out old slivers the same way.
+
 ## Thin strips at the outer edge
 
 The edge of a scan can be ragged: a thin strip of faces curls up and over a small hole just inside the edge. The hole then folds over itself and neither attempt above can patch it. When only that strip separates the hole from the outer boundary, the strip is removed and the hole becomes part of the outer boundary. Nothing is added; the scan just ends a little earlier there.
@@ -94,7 +111,7 @@ A patch made only of rim vertices is a flat lid. On a curved surface, such as a 
 2. Fair. The new vertices are moved so that the umbrella operator (the mean of a vertex's neighbors minus the vertex) applied twice is as small as possible over the patch. Rim vertices take part with their whole neighborhood, old faces and patch together, which carries the slope of the surface into the patch. They and every old vertex stay where they are.
 3. Clean up. Inner edges are flipped where that lowers the worst bend of the two triangles and their neighbors, then the patch is faired again, three times.
 
-Bend means the angle between the normals of two faces that share an edge: 0 is flat, 180 is folded back. The smooth patch replaces the lid only when its sharpest bend, against the old faces or inside, is lower than the lid's, at most 135 degrees, and no patch triangle passes through another or through a face of the mesh. If fairing in step 2 fails those checks, the patch is tried once more with the plain umbrella operator on the new vertices only, which puts each at the mean of its neighbors and cannot overshoot. If both fail, the lid is kept. So a hole that was filled is still filled, and a flat hole keeps exactly the faces it had: its lid does not bend, and nothing can bend less.
+Bend means the angle between the normals of two faces that share an edge: 0 is flat, 180 is folded back. The smooth patch replaces the lid only when its sharpest bend, against the old faces or inside (old slivers left out, see Slivers below), is lower than the lid's, at most 135 degrees, and no patch triangle passes through another or through a face of the mesh. If fairing in step 2 fails those checks, the patch is tried once more with the plain umbrella operator on the new vertices only, which puts each at the mean of its neighbors and cannot overshoot. If both fail, the lid is kept. So a hole that was filled is still filled, and a flat hole keeps exactly the faces it had: its lid does not bend, and nothing can bend less. The lid itself is not checked for crossings, as before; only a rim flap can make it give way (below).
 
 The report counts the new vertices in `vertices_added`. They come after the old vertices in the output, whose indices and positions do not change, and the patch faces are still the last faces and marked as added. A rim vertex that sticks out of the surface keeps its place, so the patch can only round off the bend around it, not remove it. A hole of three edges keeps its single triangle.
 

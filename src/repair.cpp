@@ -79,7 +79,25 @@ struct PreparedLoop {
     // happens when a dangling sliver triangle sits on the hole rim and the
     // dynamic program picks its back side as an ear.
     const std::unordered_set<std::uint64_t>* existing_edges = nullptr;
+    // Per polygon edge: false when the old face across it is a sliver whose
+    // normal cannot be trusted (see kBendMinHeightRatio). Empty means all
+    // are trusted. Only the bend measure of a smooth patch reads it.
+    std::vector<char> edge_trusted;
 };
+
+// A triangle whose height is under 5% of its longest edge is a scanner
+// sliver: too thin to see, and its normal can point anywhere. Bends against
+// it are not counted when a patch is judged. Patch triangles always count.
+constexpr double kBendMinHeightRatio = 0.05;
+
+bool thin_triangle(const DVec3& a, const DVec3& b, const DVec3& c) {
+    const double longest = std::max({length(sub(b, a)), length(sub(c, b)), length(sub(a, c))});
+    return !(length(cross(sub(b, a), sub(c, a))) >= kBendMinHeightRatio * longest * longest);
+}
+
+bool edge_trusted(const PreparedLoop& loop, int edge) {
+    return loop.edge_trusted.empty() || loop.edge_trusted[static_cast<std::size_t>(edge)] != 0;
+}
 
 std::uint64_t undirected_edge_key(int first, int second) {
     const int low = std::min(first, second);
@@ -956,7 +974,11 @@ void improve_bends(FairPatch& patch, const PreparedLoop& loop) {
             return true;
         }
         if (a < count && b < count && (b == (a + 1) % count || a == (b + 1) % count)) {
-            normal = loop.edge_normals[static_cast<std::size_t>(b == (a + 1) % count ? a : b)];
+            const int side = b == (a + 1) % count ? a : b;
+            if (!edge_trusted(loop, side)) {
+                return false;  // a sliver across: no reliable neighbor
+            }
+            normal = loop.edge_normals[static_cast<std::size_t>(side)];
             return true;
         }
         return false;
@@ -1211,8 +1233,11 @@ double patch_worst_bend(const FairPatch& patch, const PreparedLoop& loop) {
             by_edge[undirected_edge_key(a, b)].push_back(index);
             if (a < count && b < count && (b == (a + 1) % count || a == (b + 1) % count)) {
                 const int low = (b == (a + 1) % count) ? a : b;
-                worst = std::max(worst, dihedral_angle(normals.back(),
-                                                       loop.edge_normals[static_cast<std::size_t>(low)]));
+                // An old sliver across the side is left out of the measure.
+                if (edge_trusted(loop, low)) {
+                    worst = std::max(worst, dihedral_angle(normals.back(),
+                                                           loop.edge_normals[static_cast<std::size_t>(low)]));
+                }
             }
         }
     }
@@ -1291,7 +1316,7 @@ bool patch_is_clear(const FairPatch& patch, const PreparedLoop& loop, const Tria
 // when the result is not better than the flat lid or fails a check.
 FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<int, 3>>& lid,
                        const TriangleSoup& soup, const std::vector<int>& faces_at_rim,
-                       const std::vector<int>& removed) {
+                       const std::vector<int>& removed, const std::vector<int>& ignored) {
     FairPatch patch;
     patch.rim = static_cast<int>(loop.ids.size());
     patch.points = loop.points;
@@ -1362,11 +1387,294 @@ FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<in
             fair_patch(trial, ring_local, ring, with_rim);
         }
         const double after = patch_worst_bend(trial, loop);
-        if (after < before && after <= kFold && patch_is_clear(trial, loop, soup, removed)) {
+        if (after < before && after <= kFold && patch_is_clear(trial, loop, soup, ignored)) {
             return trial;
         }
     }
     return {};
+}
+
+// --- Folded flaps on the rim ------------------------------------------------
+//
+// A rim spike (above) is one face with a corner that no other face uses. A
+// scan can also leave a small flap at a hole: one to three faces that stand
+// up from the surface or fold back over it. A patch has to meet the flap,
+// and so it creases or turns into a spike however it is shaped. A flap is
+// taken off only when the patch of the opened hole bends clearly less (see
+// fill_small_holes); otherwise the hole keeps it.
+
+constexpr int kMaxFlapFaces = 3;
+constexpr int kMaxFlapFacesPerHole = 12;
+constexpr double kFlapGain = 10.0 * kPi / 180.0;
+
+// Faces at each vertex of a soup.
+struct FacesAtVertex {
+    std::vector<int> start;
+    std::vector<int> faces;
+
+    explicit FacesAtVertex(const TriangleSoup& soup) : start(soup.vertices.size() + 1, 0) {
+        for (const std::array<int, 3>& face : soup.faces) {
+            for (const int vertex : face) {
+                ++start[static_cast<std::size_t>(vertex) + 1];
+            }
+        }
+        for (std::size_t vertex = 1; vertex < start.size(); ++vertex) {
+            start[vertex] += start[vertex - 1];
+        }
+        faces.resize(static_cast<std::size_t>(start.back()));
+        std::vector<int> fill(start.begin(), start.end() - 1);
+        for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+            for (const int vertex : soup.faces[static_cast<std::size_t>(face)]) {
+                faces[static_cast<std::size_t>(fill[static_cast<std::size_t>(vertex)]++)] = face;
+            }
+        }
+    }
+    template <typename Visit>
+    void each(int vertex, Visit visit) const {
+        for (int at = start[static_cast<std::size_t>(vertex)]; at < start[static_cast<std::size_t>(vertex) + 1]; ++at) {
+            visit(faces[static_cast<std::size_t>(at)]);
+        }
+    }
+};
+
+bool face_has(const std::array<int, 3>& face, int vertex) {
+    return face[0] == vertex || face[1] == vertex || face[2] == vertex;
+}
+
+bool face_owns(const std::array<int, 3>& face, int from, int to) {
+    for (std::size_t corner = 0; corner < 3; ++corner) {
+        if (face[corner] == from && face[(corner + 1) % 3] == to) {
+            return true;
+        }
+    }
+    return false;
+}
+
+DVec3 soup_normal(const TriangleSoup& soup, int face) {
+    const std::array<int, 3>& c = soup.faces[static_cast<std::size_t>(face)];
+    const DVec3 a = to_dvec(soup.vertices[static_cast<std::size_t>(c[0])]);
+    return cross(sub(to_dvec(soup.vertices[static_cast<std::size_t>(c[1])]), a),
+                 sub(to_dvec(soup.vertices[static_cast<std::size_t>(c[2])]), a));
+}
+
+bool soup_thin(const TriangleSoup& soup, int face) {
+    const std::array<int, 3>& c = soup.faces[static_cast<std::size_t>(face)];
+    return thin_triangle(to_dvec(soup.vertices[static_cast<std::size_t>(c[0])]),
+                         to_dvec(soup.vertices[static_cast<std::size_t>(c[1])]),
+                         to_dvec(soup.vertices[static_cast<std::size_t>(c[2])]));
+}
+
+// The face that holds directed edge from -> to and is not in `gone`, or -1.
+int owner_of(const TriangleSoup& soup, const FacesAtVertex& at, const std::unordered_set<int>& gone, int from,
+             int to) {
+    int found = -1;
+    at.each(from, [&](int face) {
+        if (found < 0 && gone.count(face) == 0 && face_owns(soup.faces[static_cast<std::size_t>(face)], from, to)) {
+            found = face;
+        }
+    });
+    return found;
+}
+
+struct RimFlaps {
+    std::vector<int> faces;
+    int flaps = 0;
+    HalfedgeMesh::BoundaryLoop loop;  // the hole with the flaps taken off
+};
+
+// Find flaps on a hole: groups of one to three faces, joined by edges, with
+// at least one face on the hole, where every edge to a face outside the
+// group bends by more than 90 degrees (the group stands up from or folds
+// back over the surface on every side). No face may be a sliver, touch a
+// non-manifold edge or a vertex of another loop. Taking the flaps off must
+// leave one simple loop. `gone` are the rim spikes already taken off.
+bool find_rim_flaps(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const TriangleSoup& soup,
+                    const FacesAtVertex& at, const std::vector<int>& vertex_loop, const std::vector<int>& spikes,
+                    RimFlaps& result) {
+    std::unordered_set<int> gone(spikes.begin(), spikes.end());
+    // Hole edges as the old faces hold them, from -> to.
+    std::unordered_map<int, int> hole;
+    const std::size_t count = loop.vertices.size();
+    for (std::size_t index = 0; index < count; ++index) {
+        hole[loop.vertices[index]] = loop.vertices[(index + 1) % count];
+    }
+    const auto across = [&](int face, int a, int b, std::vector<int>& out) {
+        out.clear();
+        at.each(a, [&](int other) {
+            if (other != face && face_has(soup.faces[static_cast<std::size_t>(other)], b)) {
+                out.push_back(other);
+            }
+        });
+    };
+    const auto acceptable = [&](const std::vector<int>& group) {
+        std::vector<int> others;
+        for (const int face : group) {
+            if (gone.count(face) != 0 || soup_thin(soup, face)) {
+                return false;
+            }
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (const int vertex : corners) {
+                const int owner = vertex_loop[static_cast<std::size_t>(vertex)];
+                if (owner >= 0 && owner != loop_index) {
+                    return false;
+                }
+            }
+            const DVec3 normal = soup_normal(soup, face);
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                across(face, corners[corner], corners[(corner + 1) % 3], others);
+                if (others.size() > 1) {
+                    return false;  // non-manifold edge
+                }
+                for (const int other : others) {
+                    if (gone.count(other) != 0 ||
+                        std::find(group.begin(), group.end(), other) != group.end()) {
+                        continue;
+                    }
+                    if (soup_thin(soup, other) || !(dot(normal, soup_normal(soup, other)) < 0)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    };
+    // The hole after taking `group` off, or false when it is not one loop.
+    const auto opened = [&](const std::vector<int>& group, std::unordered_map<int, int>& edges) {
+        edges = hole;
+        std::vector<std::pair<int, int>> halfedges;
+        for (const int face : group) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                halfedges.push_back({corners[corner], corners[(corner + 1) % 3]});
+            }
+        }
+        const auto has = [&](int from, int to) {
+            return std::find(halfedges.begin(), halfedges.end(), std::make_pair(from, to)) != halfedges.end();
+        };
+        std::vector<std::pair<int, int>> added;
+        for (const std::pair<int, int>& edge : halfedges) {
+            const auto found = edges.find(edge.first);
+            if (found != edges.end() && found->second == edge.second) {
+                edges.erase(found);  // was on the hole, now inside it
+            } else if (!has(edge.second, edge.first)) {
+                added.push_back({edge.second, edge.first});  // the face across now borders the hole
+            }
+        }
+        for (const std::pair<int, int>& edge : added) {
+            if (!edges.emplace(edge.first, edge.second).second) {
+                return false;  // a vertex would be on the hole twice
+            }
+        }
+        if (edges.size() < 3) {
+            return false;
+        }
+        int vertex = edges.begin()->first;
+        for (std::size_t step = 0; step < edges.size(); ++step) {
+            const auto next = edges.find(vertex);
+            if (next == edges.end()) {
+                return false;
+            }
+            vertex = next->second;
+            if (vertex == edges.begin()->first && step + 1 != edges.size()) {
+                return false;  // more than one loop
+            }
+        }
+        return vertex == edges.begin()->first;
+    };
+
+    std::vector<int> chosen;
+    std::unordered_map<int, int> edges;
+    std::vector<int> near;
+    for (std::size_t index = 0; index < count; ++index) {
+        const int from = loop.vertices[index];
+        const int to = loop.vertices[(index + 1) % count];
+        const int seed = owner_of(soup, at, gone, from, to);
+        if (seed < 0 || std::find(chosen.begin(), chosen.end(), seed) != chosen.end()) {
+            continue;
+        }
+        // Candidate groups, smallest first.
+        std::vector<std::vector<int>> groups{{seed}};
+        const auto neighbors = [&](int face, std::vector<int>& out) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                std::vector<int> list;
+                across(face, corners[corner], corners[(corner + 1) % 3], list);
+                for (const int other : list) {
+                    if (gone.count(other) == 0 && std::find(out.begin(), out.end(), other) == out.end()) {
+                        out.push_back(other);
+                    }
+                }
+            }
+        };
+        std::vector<int> first;
+        neighbors(seed, first);
+        for (const int second : first) {
+            groups.push_back({seed, second});
+        }
+        for (const int second : first) {
+            std::vector<int> further = first;
+            neighbors(second, further);
+            for (const int third : further) {
+                if (third != seed && third != second && third > second) {
+                    groups.push_back({seed, second, third});
+                }
+            }
+        }
+        for (const std::vector<int>& group : groups) {
+            if (static_cast<int>(group.size()) > kMaxFlapFaces ||
+                static_cast<int>(chosen.size() + group.size()) > kMaxFlapFacesPerHole) {
+                continue;
+            }
+            if (!acceptable(group)) {
+                continue;
+            }
+            std::unordered_map<int, int> next;
+            if (!opened(group, next)) {
+                continue;
+            }
+            hole = std::move(next);
+            for (const int face : group) {
+                chosen.push_back(face);
+                gone.insert(face);
+            }
+            ++result.flaps;
+            break;
+        }
+    }
+    if (chosen.empty()) {
+        return false;
+    }
+    // Walk the opened hole, starting where the old walk started if it can.
+    int start = hole.begin()->first;
+    for (const int vertex : loop.vertices) {
+        if (hole.count(vertex) != 0) {
+            start = vertex;
+            break;
+        }
+    }
+    HalfedgeMesh::BoundaryLoop opened_loop;
+    int vertex = start;
+    for (std::size_t step = 0; step < hole.size(); ++step) {
+        const int next = hole.at(vertex);
+        const int owner = owner_of(soup, at, gone, vertex, next);
+        if (owner < 0) {
+            return false;
+        }
+        DVec3 normal = soup_normal(soup, owner);
+        const double size = length(normal);
+        if (!(size > 0)) {
+            return false;
+        }
+        normal = scale(normal, 1.0 / size);
+        opened_loop.vertices.push_back(vertex);
+        opened_loop.neighbor_normals.push_back(Vec3{normal.x, normal.y, normal.z});
+        opened_loop.perimeter += length(sub(to_dvec(soup.vertices[static_cast<std::size_t>(next)]),
+                                            to_dvec(soup.vertices[static_cast<std::size_t>(vertex)])));
+        vertex = next;
+    }
+    result.faces = std::move(chosen);
+    result.loop = std::move(opened_loop);
+    return true;
 }
 
 void skip_loop(RepairReport& report, int edge_count, const char* reason) {
@@ -2631,71 +2939,154 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
     // that cannot be triangulated never gets a plan, so its spikes stay.
     std::vector<detail::HolePatch> patches;
     std::vector<int> patch_loop;
+    const FacesAtVertex faces_at(soup);
+    std::vector<int> vertex_loop(positions.size(), -1);
+    for (int index = 0; index < report.boundary_loops_found; ++index) {
+        for (const int vertex : loops[static_cast<std::size_t>(index)].vertices) {
+            vertex_loop[static_cast<std::size_t>(vertex)] = index;
+        }
+    }
+
+    // A patch for one hole, given the faces that go with it. `bend` is its
+    // sharpest bend (pi when it cannot be measured) and `clear` whether it
+    // was checked not to fold or cross the mesh.
+    struct HolePlan {
+        detail::HolePatch patch;
+        bool ok = false;
+        bool clear = false;
+        double bend = kPi;
+    };
+    const auto plan = [&](const HalfedgeMesh::BoundaryLoop& loop, const std::vector<int>& removed, bool check) {
+        HolePlan result;
+        result.patch.spike_faces = removed;
+        PreparedLoop prepared = prepare_loop(loop, positions);
+        prepared.existing_edges = &mesh_edges;
+        const int count = static_cast<int>(prepared.ids.size());
+        const std::unordered_set<int> gone(removed.begin(), removed.end());
+        if (count > 3) {
+            // Polygon edge i runs ids[i] -> ids[i + 1]; the old face across
+            // holds it the other way.
+            prepared.edge_trusted.assign(static_cast<std::size_t>(count), 1);
+            for (int at = 0; at < count; ++at) {
+                const int owner = owner_of(soup, faces_at, gone, prepared.ids[static_cast<std::size_t>((at + 1) % count)],
+                                           prepared.ids[static_cast<std::size_t>(at)]);
+                prepared.edge_trusted[static_cast<std::size_t>(at)] = owner >= 0 && !soup_thin(soup, owner) ? 1 : 0;
+            }
+        }
+        std::vector<std::array<int, 3>>& triangles = result.patch.triangles;
+        triangles = triangulate_loop(prepared);
+        if (triangles.empty()) {
+            // The loop folds over itself along its average normal. Try again
+            // without that normal, and keep the result only if it is clean.
+            const std::vector<std::array<int, 3>> relaxed = triangulate_loop_relaxed(prepared);
+            if (!relaxed.empty() && check_relaxed_patch(prepared, relaxed, soup, removed)) {
+                for (const std::array<int, 3>& t : relaxed) {
+                    triangles.push_back({prepared.ids[static_cast<std::size_t>(t[0])],
+                                         prepared.ids[static_cast<std::size_t>(t[1])],
+                                         prepared.ids[static_cast<std::size_t>(t[2])]});
+                }
+                result.clear = true;
+            }
+        }
+        if (triangles.empty()) {
+            return result;
+        }
+        result.ok = true;
+        if (count <= 3) {
+            return result;
+        }
+        FairPatch shape;
+        shape.rim = count;
+        shape.points = prepared.points;
+        std::unordered_map<int, int> position_of;
+        for (int at = 0; at < count; ++at) {
+            position_of[prepared.ids[static_cast<std::size_t>(at)]] = at;
+        }
+        for (const std::array<int, 3>& t : triangles) {
+            shape.triangles.push_back({position_of.at(t[0]), position_of.at(t[1]), position_of.at(t[2])});
+        }
+        // Add interior vertices and let the patch follow the surface.
+        std::vector<int> faces_at_rim;
+        for (const int vertex : loop.vertices) {
+            faces_at.each(vertex, [&](int face) { faces_at_rim.push_back(face); });
+        }
+        std::sort(faces_at_rim.begin(), faces_at_rim.end());
+        faces_at_rim.erase(std::unique(faces_at_rim.begin(), faces_at_rim.end()), faces_at_rim.end());
+        // Faces the clean check passes over: those taken off, slivers at the
+        // rim, and the faces next to them. A sliver folded over its neighbor
+        // puts a rim corner a hair inside that neighbor, so any patch from
+        // that corner overlaps the neighbor by the sliver's width.
+        std::vector<int> ignored = removed;
+        for (const int face : faces_at_rim) {
+            if (gone.count(face) != 0 || !soup_thin(soup, face)) {
+                continue;
+            }
+            ignored.push_back(face);
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                const int from = corners[corner];
+                const int to = corners[(corner + 1) % 3];
+                faces_at.each(from, [&](int other) {
+                    if (other != face && face_has(soup.faces[static_cast<std::size_t>(other)], to)) {
+                        ignored.push_back(other);
+                    }
+                });
+            }
+        }
+        FairPatch smooth = smooth_patch(prepared, shape.triangles, soup, faces_at_rim, removed, ignored);
+        if (!smooth.triangles.empty()) {
+            const int base = static_cast<int>(positions.size());
+            const auto id_of = [&](int at) {
+                return at < smooth.rim ? prepared.ids[static_cast<std::size_t>(at)] : base + at - smooth.rim;
+            };
+            triangles.clear();
+            for (const std::array<int, 3>& t : smooth.triangles) {
+                triangles.push_back({id_of(t[0]), id_of(t[1]), id_of(t[2])});
+            }
+            for (std::size_t at = static_cast<std::size_t>(smooth.rim); at < smooth.points.size(); ++at) {
+                const DVec3& point = smooth.points[at];
+                result.patch.new_vertices.push_back(Vec3{point.x, point.y, point.z});
+            }
+            shape = std::move(smooth);
+            result.clear = true;
+        }
+        result.bend = patch_worst_bend(shape, prepared);
+        if (check && !result.clear) {
+            result.clear = result.bend <= 3.0 * kPi / 4.0 && patch_is_clear(shape, prepared, soup, ignored);
+        }
+        return result;
+    };
+
     for (int index = 0; index < report.boundary_loops_found; ++index) {
         const char*& reason = reasons[static_cast<std::size_t>(index)];
         if (reason != nullptr) {
             continue;
         }
         HalfedgeMesh::BoundaryLoop loop = loops[static_cast<std::size_t>(index)];
-        detail::HolePatch patch;
+        std::vector<int> spikes;
         if (loop.vertices.size() > 3) {
-            patch.spike_faces = strip_folded_spikes(loop, soup, rim_faces);
+            spikes = strip_folded_spikes(loop, soup, rim_faces);
         }
-        PreparedLoop prepared = prepare_loop(loop, positions);
-        prepared.existing_edges = &mesh_edges;
-        patch.triangles = triangulate_loop(prepared);
-        if (patch.triangles.empty()) {
-            // The loop folds over itself along its average normal. Try again
-            // without that normal, and keep the result only if it is clean.
-            const std::vector<std::array<int, 3>> relaxed = triangulate_loop_relaxed(prepared);
-            if (!relaxed.empty() && check_relaxed_patch(prepared, relaxed, soup, patch.spike_faces)) {
-                for (const std::array<int, 3>& t : relaxed) {
-                    patch.triangles.push_back({prepared.ids[static_cast<std::size_t>(t[0])],
-                                               prepared.ids[static_cast<std::size_t>(t[1])],
-                                               prepared.ids[static_cast<std::size_t>(t[2])]});
-                }
-            }
-        }
-        if (patch.triangles.empty()) {
+        HolePlan best = plan(loop, spikes, false);
+        if (!best.ok) {
             reason = "cannot triangulate boundary";
             continue;
         }
-        if (loop.vertices.size() > 3) {
-            // Add interior vertices and let the patch follow the surface.
-            std::unordered_map<int, int> position_of;
-            for (int at = 0; at < static_cast<int>(prepared.ids.size()); ++at) {
-                position_of[prepared.ids[static_cast<std::size_t>(at)]] = at;
-            }
-            std::vector<std::array<int, 3>> lid;
-            for (const std::array<int, 3>& t : patch.triangles) {
-                lid.push_back({position_of.at(t[0]), position_of.at(t[1]), position_of.at(t[2])});
-            }
-            std::vector<int> faces_at_rim;
-            for (const int vertex : loop.vertices) {
-                const auto found = rim_faces.at_vertex.find(vertex);
-                if (found != rim_faces.at_vertex.end()) {
-                    faces_at_rim.insert(faces_at_rim.end(), found->second.begin(), found->second.end());
-                }
-            }
-            std::sort(faces_at_rim.begin(), faces_at_rim.end());
-            faces_at_rim.erase(std::unique(faces_at_rim.begin(), faces_at_rim.end()), faces_at_rim.end());
-            const FairPatch smooth = smooth_patch(prepared, lid, soup, faces_at_rim, patch.spike_faces);
-            if (!smooth.triangles.empty()) {
-                const int base = static_cast<int>(positions.size());
-                const auto id_of = [&](int at) {
-                    return at < smooth.rim ? prepared.ids[static_cast<std::size_t>(at)] : base + at - smooth.rim;
-                };
-                patch.triangles.clear();
-                for (const std::array<int, 3>& t : smooth.triangles) {
-                    patch.triangles.push_back({id_of(t[0]), id_of(t[1]), id_of(t[2])});
-                }
-                for (std::size_t at = static_cast<std::size_t>(smooth.rim); at < smooth.points.size(); ++at) {
-                    const DVec3& point = smooth.points[at];
-                    patch.new_vertices.push_back(Vec3{point.x, point.y, point.z});
-                }
+        // A flap on the rim: patch the hole without it, and keep that only
+        // when it is clean and bends clearly less.
+        RimFlaps flaps;
+        if (loop.vertices.size() > 3 &&
+            find_rim_flaps(loop, index, soup, faces_at, vertex_loop, spikes, flaps)) {
+            std::vector<int> removed = spikes;
+            removed.insert(removed.end(), flaps.faces.begin(), flaps.faces.end());
+            HolePlan opened = plan(flaps.loop, removed, true);
+            if (opened.ok && opened.clear && opened.bend < best.bend - kFlapGain) {
+                opened.patch.flap_faces = static_cast<int>(flaps.faces.size());
+                opened.patch.flaps = flaps.flaps;
+                best = std::move(opened);
             }
         }
-        patches.push_back(std::move(patch));
+        patches.push_back(std::move(best.patch));
         patch_loop.push_back(index);
     }
 
@@ -2709,7 +3100,10 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
         }
         report.holes_filled += 1;
         report.faces_added += static_cast<int>(patches[patch].triangles.size());
-        report.rim_spike_faces_removed += static_cast<int>(patches[patch].spike_faces.size());
+        report.rim_spike_faces_removed +=
+            static_cast<int>(patches[patch].spike_faces.size()) - patches[patch].flap_faces;
+        report.rim_flaps_removed += patches[patch].flaps;
+        report.rim_flap_faces_removed += patches[patch].flap_faces;
         report.vertices_added += static_cast<int>(patches[patch].new_vertices.size());
         if (index == largest) {
             filled_largest = true;

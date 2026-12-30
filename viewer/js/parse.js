@@ -1165,10 +1165,16 @@ export function diagnoseMesh(positions, indices, problem) {
     };
 }
 
+// An old face whose height is under this fraction of its longest edge is a
+// sliver: too thin to see, with a normal that can point anywhere. Bends
+// against it are left out, as the repair leaves them out (kBendMinHeightRatio).
+export const BEND_MIN_HEIGHT_RATIO = 0.05;
+
 // Sharpest bends of each patch, in degrees: the largest angle between the
 // normals of a patch face and an old face it shares an edge with (rim), and
 // of two patch faces that share an edge (inner). 0 is flat, 180 folded flat
-// back. Keyed by the patch's root face from `find`.
+// back. Pairs with an old sliver are skipped. Keyed by the patch's root face
+// from `find`.
 function patchBends(positions, indices, added, find) {
     const faceCount = indices.length / 3;
     const vertexCount = positions.length / 3;
@@ -1183,6 +1189,16 @@ function patchBends(positions, indices, added, find) {
         const vy = positions[c + 1] - positions[a + 1];
         const vz = positions[c + 2] - positions[a + 2];
         return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    };
+    const thin = (face, n) => {
+        let longest = 0;
+        for (let corner = 0; corner < 3; corner += 1) {
+            const p = indices[face * 3 + corner] * 3;
+            const q = indices[face * 3 + (corner + 1) % 3] * 3;
+            longest = Math.max(longest, Math.hypot(positions[q] - positions[p], positions[q + 1] - positions[p + 1],
+                positions[q + 2] - positions[p + 2]));
+        }
+        return !(Math.hypot(...n) >= BEND_MIN_HEIGHT_RATIO * longest * longest);
     };
     const angle = (n, m) => {
         const length = Math.hypot(...n) * Math.hypot(...m);
@@ -1224,7 +1240,12 @@ function patchBends(positions, indices, added, find) {
         const [first, second] = list;
         const inner = added[first] && added[second];
         const root = find(added[first] ? first : second);
-        const value = angle(normal(first), normal(second));
+        const n1 = normal(first);
+        const n2 = normal(second);
+        if ((!added[first] && thin(first, n1)) || (!added[second] && thin(second, n2))) {
+            continue;  // an old sliver
+        }
+        const value = angle(n1, n2);
         const bend = bends.get(root) || { rim: 0, inner: 0 };
         if (inner) {
             bend.inner = Math.max(bend.inner, value);

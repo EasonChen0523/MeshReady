@@ -41,6 +41,11 @@ struct RepairReport {
     // fill_small_holes). A hole that stays open keeps its faces and does not
     // count here.
     int rim_spike_faces_removed = 0;
+    // Small flaps (one to three faces folded up or back on every side) taken
+    // off holes that were filled, when the patch bends clearly less without
+    // them (see fill_small_holes), and the faces in them.
+    int rim_flaps_removed = 0;
+    int rim_flap_faces_removed = 0;
     // Holes that could not be triangulated and were opened into the outer
     // boundary by removing the thin strip of faces between them (see
     // fill_small_holes). Such a hole is neither filled nor skipped.
