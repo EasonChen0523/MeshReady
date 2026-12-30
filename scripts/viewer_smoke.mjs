@@ -394,15 +394,17 @@ function diagnose(mesh) {
         { edges: 30, center: [-1.234, 0, 5], result: "smooth", faces_added: 60, vertices_added: 16, lid_bend: 41,
             smooth_bend: 18.4, smooth_note: "used", membrane_bend: -1, membrane_note: "",
             rim_slivers: 2, fold_edges: 3, max_fold: 120.5, pieces: [2, 40], flaps_found: 0, opened_bend: -1,
-            flap_note: "none found" },
+            flap_note: "none found", fold_faces: 22, folded_bend: 4.2, fold_note: "not 10 degrees better" },
     ] });
     const lines = text.split("\n");
-    assert(lines.length === 3 && lines[0] === "MeshReady hole diagnosis v1, 2 holes", `diagnosis header ${lines[0]}`);
+    assert(lines.length === 3 && lines[0] === "MeshReady hole diagnosis v2, 2 holes", `diagnosis header ${lines[0]}`);
     assert(lines[1].startsWith("#1 | edges 30 | at -1.23,0.00,5.00 | result smooth | faces 60"), `diagnosis line ${lines[1]}`);
     assert(lines[1].includes("smooth 18 (used)") && lines[1].includes("pieces 2,40") && lines[1].includes("max_fold 121"),
         `diagnosis values ${lines[1]}`);
+    assert(lines[1].endsWith("trimmed 4 (not 10 degrees better, 22 faces)"), `diagnosis trim ${lines[1]}`);
+    assert(lines[2].endsWith("trimmed - (-, - faces)"), `diagnosis trim blanks ${lines[2]}`);
     assert(lines[2].includes("smooth - (no new vertices)") && lines[2].includes("membrane - (-)"), `diagnosis blanks ${lines[2]}`);
-    assert(holeDiagnosisText(null) === "MeshReady hole diagnosis v1, 0 holes", "diagnosis without a report");
+    assert(holeDiagnosisText(null) === "MeshReady hole diagnosis v2, 0 holes", "diagnosis without a report");
 }
 
 // 4. The same through the real parse worker, from a PLY with a degenerate

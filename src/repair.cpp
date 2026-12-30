@@ -1697,6 +1697,208 @@ bool find_rim_flaps(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, cons
     return true;
 }
 
+// --- Folded rim -------------------------------------------------------------
+//
+// Around some holes the old surface itself folds back: a layer of the scan
+// lies flat over the surface beside the hole, or creases sharply along it.
+// Such a fold is no small flap: it runs on into the surface, so it cannot
+// be taken off as one, and any patch that meets it bends as sharply. The
+// faces along the fold, near the hole, are taken off with the hole and the
+// larger hole is patched, but only when that patch is clean and bends at
+// least 10 degrees less (see fill_small_holes). Otherwise nothing changes.
+
+// Normals more than 150 degrees apart: the faces lie nearly flat on each
+// other, folded back.
+constexpr double kRimFoldCosine = -0.86602540378443864676;  // cos(150 degrees)
+constexpr int kMaxFoldFaces = 64;
+
+// The hole with `faces` taken off too, in `out`. False when that does not
+// leave one simple loop, or the loop would touch another loop.
+bool open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std::vector<int>& faces,
+               const std::unordered_set<int>& gone, const TriangleSoup& soup, const FacesAtVertex& at,
+               const std::vector<int>& vertex_loop, HalfedgeMesh::BoundaryLoop& out) {
+    std::unordered_map<int, int> hole;
+    const std::size_t count = loop.vertices.size();
+    for (std::size_t index = 0; index < count; ++index) {
+        hole[loop.vertices[index]] = loop.vertices[(index + 1) % count];
+    }
+    std::unordered_set<std::uint64_t> halfedges;
+    const auto key = [](int from, int to) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(from)) << 32) | static_cast<std::uint32_t>(to);
+    };
+    for (const int face : faces) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            halfedges.insert(key(corners[corner], corners[(corner + 1) % 3]));
+        }
+    }
+    std::vector<std::pair<int, int>> added;
+    for (const int face : faces) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int from = corners[corner];
+            const int to = corners[(corner + 1) % 3];
+            const auto found = hole.find(from);
+            if (found != hole.end() && found->second == to) {
+                hole.erase(found);
+            } else if (halfedges.count(key(to, from)) == 0) {
+                added.push_back({to, from});
+            }
+        }
+    }
+    for (const std::pair<int, int>& edge : added) {
+        if (!hole.emplace(edge.first, edge.second).second) {
+            return false;
+        }
+    }
+    if (hole.size() < 3) {
+        return false;
+    }
+    std::unordered_set<int> removed(gone.begin(), gone.end());
+    removed.insert(faces.begin(), faces.end());
+    int start = hole.begin()->first;
+    for (const int vertex : loop.vertices) {
+        if (hole.count(vertex) != 0) {
+            start = vertex;
+            break;
+        }
+    }
+    out = HalfedgeMesh::BoundaryLoop{};
+    int vertex = start;
+    for (std::size_t step = 0; step < hole.size(); ++step) {
+        const auto next = hole.find(vertex);
+        if (next == hole.end() || (step > 0 && vertex == start)) {
+            return false;
+        }
+        const int owner_loop = vertex_loop[static_cast<std::size_t>(vertex)];
+        if (owner_loop >= 0 && owner_loop != loop_index) {
+            return false;
+        }
+        const int owner = owner_of(soup, at, removed, vertex, next->second);
+        if (owner < 0) {
+            return false;
+        }
+        DVec3 normal = soup_normal(soup, owner);
+        const double size = length(normal);
+        if (!(size > 0)) {
+            return false;
+        }
+        normal = scale(normal, 1.0 / size);
+        out.vertices.push_back(vertex);
+        out.neighbor_normals.push_back(Vec3{normal.x, normal.y, normal.z});
+        out.perimeter += length(sub(to_dvec(soup.vertices[static_cast<std::size_t>(next->second)]),
+                                    to_dvec(soup.vertices[static_cast<std::size_t>(vertex)])));
+        vertex = next->second;
+    }
+    return vertex == start;
+}
+
+// Face sets to try taking off with a hole whose rim folds back: the faces
+// within two rings of the rim that fold back over a neighbor (normals more
+// than 150 degrees apart), joined by edges, starting from those at the rim;
+// then that set grown by one and by two layers of faces within the two
+// rings. Sets over kMaxFoldFaces are left out.
+std::vector<std::vector<int>> fold_candidates(const HalfedgeMesh::BoundaryLoop& loop,
+                                              const std::unordered_set<int>& gone, const TriangleSoup& soup,
+                                              const FacesAtVertex& at, bool& too_many) {
+    too_many = false;
+    std::vector<int> ring;
+    std::unordered_set<int> in_ring;
+    std::unordered_set<int> first_ring;
+    for (const int vertex : loop.vertices) {
+        at.each(vertex, [&](int face) {
+            if (gone.count(face) == 0 && in_ring.insert(face).second) {
+                ring.push_back(face);
+                first_ring.insert(face);
+            }
+        });
+    }
+    const std::size_t first = ring.size();
+    for (std::size_t index = 0; index < first; ++index) {
+        for (const int vertex : soup.faces[static_cast<std::size_t>(ring[index])]) {
+            at.each(vertex, [&](int face) {
+                if (gone.count(face) == 0 && in_ring.insert(face).second) {
+                    ring.push_back(face);
+                }
+            });
+        }
+    }
+    // Edge neighbors of a face, within the two rings.
+    const auto neighbors = [&](int face, std::vector<int>& out) {
+        out.clear();
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int b = corners[(corner + 1) % 3];
+            at.each(corners[corner], [&](int other) {
+                if (other != face && in_ring.count(other) != 0 &&
+                    face_has(soup.faces[static_cast<std::size_t>(other)], b)) {
+                    out.push_back(other);
+                }
+            });
+        }
+    };
+    std::unordered_set<int> folded;
+    std::vector<int> list;
+    for (const int face : ring) {
+        if (soup_thin(soup, face)) {
+            continue;
+        }
+        const DVec3 normal = soup_normal(soup, face);
+        neighbors(face, list);
+        for (const int other : list) {
+            if (soup_thin(soup, other)) {
+                continue;
+            }
+            const DVec3 across = soup_normal(soup, other);
+            if (dot(normal, across) < kRimFoldCosine * length(normal) * length(across)) {
+                folded.insert(face);
+                break;
+            }
+        }
+    }
+    std::vector<int> core;
+    std::unordered_set<int> in_core;
+    for (const int face : ring) {
+        if (first_ring.count(face) != 0 && folded.count(face) != 0 && in_core.insert(face).second) {
+            core.push_back(face);
+        }
+    }
+    for (std::size_t index = 0; index < core.size(); ++index) {
+        neighbors(core[index], list);
+        for (const int other : list) {
+            if (folded.count(other) != 0 && in_core.insert(other).second) {
+                core.push_back(other);
+            }
+        }
+    }
+    std::vector<std::vector<int>> result;
+    if (core.empty()) {
+        return result;
+    }
+    too_many = static_cast<int>(core.size()) > kMaxFoldFaces;
+    std::vector<int> current = core;
+    std::unordered_set<int> in_current(core.begin(), core.end());
+    for (int layer = 0; layer < 3; ++layer) {
+        if (static_cast<int>(current.size()) > kMaxFoldFaces) {
+            break;
+        }
+        result.push_back(current);
+        const std::size_t size = current.size();
+        for (std::size_t index = 0; index < size; ++index) {
+            neighbors(current[index], list);
+            for (const int other : list) {
+                if (in_current.insert(other).second) {
+                    current.push_back(other);
+                }
+            }
+        }
+        if (current.size() == size) {
+            break;
+        }
+    }
+    return result;
+}
+
 // Numbers about the old faces around a hole, for HoleDiagnosis: slivers on
 // the rim, edges within two rings of it that bend over 90 degrees, and the
 // pieces those edges cut the faces at the hole into. `found` is the loop as
@@ -3195,6 +3397,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             spikes = strip_folded_spikes(loop, soup, rim_faces);
         }
         HolePlan best = plan(loop, spikes, false);
+        const double plan_bend_of_lid = best.bend;
         HoleDiagnosis info = best.info;
         info.edges = static_cast<int>(loops[static_cast<std::size_t>(index)].vertices.size());
         describe_rim(loops[static_cast<std::size_t>(index)], loop, spikes, soup, faces_at, info);
@@ -3233,6 +3436,71 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
                 }
             }
         }
+        // The rim folds back: take the faces along the fold off with the
+        // hole, when the larger hole then gets a clean patch that bends
+        // clearly less. The plan that bends least wins.
+        info.fold_note = loop.vertices.size() > 3 ? "none found" : "not tried";
+        if (loop.vertices.size() > 3) {
+            const std::unordered_set<int> gone(spikes.begin(), spikes.end());
+            bool too_many = false;
+            const std::vector<std::vector<int>> candidates = fold_candidates(loop, gone, soup, faces_at, too_many);
+            if (too_many) {
+                info.fold_note = "too many faces";
+            }
+            const double baseline = plan_bend_of_lid;
+            bool tried = false;
+            for (const std::vector<int>& faces : candidates) {
+                HalfedgeMesh::BoundaryLoop opened_loop;
+                if (!open_loop(loop, index, faces, gone, soup, faces_at, vertex_loop, opened_loop)) {
+                    if (!tried) {
+                        info.fold_note = "no simple loop";
+                    }
+                    continue;
+                }
+                const int edges = static_cast<int>(opened_loop.vertices.size());
+                if (edges > max_boundary_edges || edges > kMaxBoundaryEdges) {
+                    if (!tried) {
+                        info.fold_note = "loop over the limit";
+                    }
+                    continue;
+                }
+                tried = true;
+                std::vector<int> removed = spikes;
+                removed.insert(removed.end(), faces.begin(), faces.end());
+                HolePlan trimmed = plan(opened_loop, removed, true);
+                const double bend = trimmed.ok ? trimmed.bend * 180.0 / kPi : -1;
+                if (info.folded_bend < 0 || (bend >= 0 && bend < info.folded_bend)) {
+                    info.folded_bend = bend;
+                    info.fold_faces = static_cast<int>(faces.size());
+                }
+                if (!trimmed.ok) {
+                    info.fold_note = info.fold_note == "used" ? info.fold_note : "cannot triangulate";
+                    continue;
+                }
+                if (!trimmed.clear) {
+                    if (info.fold_note != "used") {
+                        info.fold_note = "not clean";
+                    }
+                    continue;
+                }
+                if (!(trimmed.bend < baseline - kFlapGain) || !(trimmed.bend < best.bend)) {
+                    if (info.fold_note != "used") {
+                        info.fold_note = "not 10 degrees better";
+                    }
+                    continue;
+                }
+                info.fold_note = "used";
+                info.result = "trimmed";
+                info.folded_bend = bend;
+                info.fold_faces = static_cast<int>(faces.size());
+                info.faces_added = trimmed.info.faces_added;
+                info.vertices_added = trimmed.info.vertices_added;
+                trimmed.patch.flap_faces = 0;
+                trimmed.patch.flaps = 0;
+                trimmed.patch.fold_faces = static_cast<int>(faces.size());
+                best = std::move(trimmed);
+            }
+        }
         report.hole_diagnoses.push_back(std::move(info));
         patches.push_back(std::move(best.patch));
         patch_loop.push_back(index);
@@ -3249,9 +3517,11 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
         report.holes_filled += 1;
         report.faces_added += static_cast<int>(patches[patch].triangles.size());
         report.rim_spike_faces_removed +=
-            static_cast<int>(patches[patch].spike_faces.size()) - patches[patch].flap_faces;
+            static_cast<int>(patches[patch].spike_faces.size()) - patches[patch].flap_faces - patches[patch].fold_faces;
         report.rim_flaps_removed += patches[patch].flaps;
         report.rim_flap_faces_removed += patches[patch].flap_faces;
+        report.rim_folds_removed += patches[patch].fold_faces > 0 ? 1 : 0;
+        report.rim_fold_faces_removed += patches[patch].fold_faces;
         report.vertices_added += static_cast<int>(patches[patch].new_vertices.size());
         if (index == largest) {
             filled_largest = true;

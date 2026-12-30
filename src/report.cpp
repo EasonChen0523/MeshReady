@@ -163,6 +163,8 @@ std::string stats_report_json(const StatsReport& report) {
         out << "      \"rim_spike_faces_removed\": " << fill.rim_spike_faces_removed << ",\n";
         out << "      \"rim_flaps_removed\": " << fill.rim_flaps_removed << ",\n";
         out << "      \"rim_flap_faces_removed\": " << fill.rim_flap_faces_removed << ",\n";
+        out << "      \"rim_folds_removed\": " << fill.rim_folds_removed << ",\n";
+        out << "      \"rim_fold_faces_removed\": " << fill.rim_fold_faces_removed << ",\n";
         out << "      \"edge_strips_removed\": " << fill.edge_strips_removed << ",\n";
         out << "      \"edge_strip_faces_removed\": " << fill.edge_strip_faces_removed << ",\n";
         out << "      \"edge_strips\": [";
@@ -216,7 +218,9 @@ std::string stats_report_json(const StatsReport& report) {
                     out << (piece == 0 ? "" : ", ") << item.pieces[piece];
                 }
                 out << "], \"flaps_found\": " << item.flaps_found << ", \"opened_bend\": " << angle(item.opened_bend)
-                    << ", \"flap_note\": \"" << json_escape(item.flap_note) << "\"}";
+                    << ", \"flap_note\": \"" << json_escape(item.flap_note) << "\", \"fold_faces\": " << item.fold_faces
+                    << ", \"folded_bend\": " << angle(item.folded_bend) << ", \"fold_note\": \""
+                    << json_escape(item.fold_note) << "\"}";
                 if (index + 1 != fill.hole_diagnoses.size()) {
                     out << ",";
                 }

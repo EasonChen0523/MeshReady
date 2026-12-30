@@ -261,7 +261,7 @@ inline void check_loaded_mesh(const meshready::LoadedMesh& loaded, const Pipelin
         require(fill.holes_filled + fill.holes_skipped + fill.edge_strips_removed == fill.boundary_loops_found,
                 "a loop was neither filled, skipped nor opened");
         require(mesh.face_count() ==
-                    before.faces - fill.rim_spike_faces_removed - fill.rim_flap_faces_removed - fill.edge_strip_faces_removed +
+                    before.faces - fill.rim_spike_faces_removed - fill.rim_flap_faces_removed - fill.rim_fold_faces_removed - fill.edge_strip_faces_removed +
                         fill.faces_added,
                 "fill face count");
         require(static_cast<int>(fill.edge_strips.size()) == fill.edge_strips_removed, "edge strip list");

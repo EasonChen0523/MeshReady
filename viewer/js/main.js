@@ -1122,6 +1122,8 @@ function showReport(text, filename, extras = null) {
                 ["rim_spike_faces_removed", "Rim spikes removed"],
                 ["rim_flaps_removed", "Rim flaps removed"],
                 ["rim_flap_faces_removed", "Rim flap faces removed"],
+                ["rim_folds_removed", "Folded rims trimmed"],
+                ["rim_fold_faces_removed", "Folded rim faces removed"],
                 ["edge_strips_removed", "Edge strips removed"],
                 ["edge_strip_faces_removed", "Edge strip faces removed"],
                 ["vertices_added", "Vertices added"],

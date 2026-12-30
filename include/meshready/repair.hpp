@@ -29,7 +29,7 @@ struct EdgeStrip {
 struct HoleDiagnosis {
     int edges = 0;                    // boundary edges as found
     std::array<double, 3> center{};   // mean of the rim vertices, file units
-    std::string result;               // "smooth", "membrane", "lid", "opened" or "cannot triangulate"
+    std::string result;               // "smooth", "membrane", "lid", "opened", "trimmed" or "cannot triangulate"
     int faces_added = 0;              // faces of the patch that was planned
     int vertices_added = 0;
     double lid_bend = -1;             // sharpest bend of the flat lid
@@ -44,6 +44,9 @@ struct HoleDiagnosis {
     int flaps_found = 0;
     double opened_bend = -1;          // of the patch without the flaps
     std::string flap_note;            // "none found", "used", "not 10 degrees better", ...
+    int fold_faces = 0;               // faces along a fold of the rim tried (or taken) off
+    double folded_bend = -1;          // of the patch without them
+    std::string fold_note;            // "none found", "used", "not clean", "no simple loop", ...
 };
 
 // Result of one repair pass. Each pass fills only the counters it owns:
@@ -68,6 +71,10 @@ struct RepairReport {
     // them (see fill_small_holes), and the faces in them.
     int rim_flaps_removed = 0;
     int rim_flap_faces_removed = 0;
+    // Holes whose rim folded back and that were opened past the fold, and
+    // the faces taken off for that (see fill_small_holes).
+    int rim_folds_removed = 0;
+    int rim_fold_faces_removed = 0;
     // Holes that could not be triangulated and were opened into the outer
     // boundary by removing the thin strip of faces between them (see
     // fill_small_holes). Such a hole is neither filled nor skipped.
