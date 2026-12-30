@@ -1509,6 +1509,110 @@ void test_twisted_loop_blocked_by_other_face_stays_open() {
     EXPECT(mesh.to_soup().faces == soup.faces);
 }
 
+// --- Thin strips at the outer edge ------------------------------------------
+
+// A 20 x 12 grid whose outer edge runs along j = 0. A slit hole (one cell
+// high, cells i 5..12) sits `rows` cell rows in from the edge, and the strip
+// of faces between the slit and the edge curls up and over the slit, like a
+// scanner's ragged edge. The hole folds over itself, so no clean patch exists.
+TriangleSoup make_curled_edge_strip(int rows) {
+    constexpr int kCells = 20;
+    constexpr int kRows = 12;
+    const double push = 2.0 + rows;
+    TriangleSoup soup;
+    for (int j = 0; j <= kRows; ++j) {
+        for (int i = 0; i <= kCells; ++i) {
+            double y = j;
+            double z = 0;
+            if (i >= 6 && i <= 12 && j <= rows) {
+                const double t = static_cast<double>(j) / rows;
+                y = j + push * t;
+                z = 2.0 * t;
+            }
+            soup.vertices.push_back(Vec3{static_cast<float>(i), static_cast<float>(y), static_cast<float>(z)});
+        }
+    }
+    const auto index_of = [](int i, int j) { return j * (kCells + 1) + i; };
+    for (int j = 0; j < kRows; ++j) {
+        for (int i = 0; i < kCells; ++i) {
+            if (j == rows && i >= 5 && i < 13) {
+                continue;
+            }
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j), index_of(i + 1, j + 1)});
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j + 1), index_of(i, j + 1)});
+        }
+    }
+    return soup;
+}
+
+// The slit cannot be patched, so the curled strip between it and the outer
+// edge is removed and the slit becomes part of the outer edge. Nothing else
+// changes.
+void test_curled_edge_strip_is_removed() {
+    const TriangleSoup soup = make_curled_edge_strip(1);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {18, 64});
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT_EQ(report.faces_added, 0);
+    EXPECT_EQ(report.edge_strips_removed, 1);
+    EXPECT_EQ(report.edge_strip_faces_removed, 17);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 64, kOuter));
+    EXPECT_EQ(static_cast<int>(report.edge_strips.size()), 1);
+    if (report.edge_strips.size() == 1) {
+        const meshready::EdgeStrip& strip = report.edge_strips[0];
+        EXPECT_EQ(strip.hole_edges, 18);
+        EXPECT_EQ(strip.faces, 17);
+        // Only the edge rows near the slit: x from 4 to 13, y from 0 to 4.
+        EXPECT(strip.min[0] >= 4 && strip.max[0] <= 13);
+        EXPECT(strip.min[1] >= 0 && strip.max[1] <= 4);
+    }
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    EXPECT_EQ(mesh.component_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT_EQ(static_cast<int>(after.faces.size()), static_cast<int>(soup.faces.size()) - 17);
+    // Every face left is an original face.
+    EXPECT(keeps_all_faces(after, soup));
+    expect_consistent_orientation(after);
+    expect_idempotent(mesh, 128);
+}
+
+// Strips up to three rows wide are removed; a wider one is real scan data and
+// stays, with the hole skipped as before.
+void test_wide_edge_strip_is_kept() {
+    for (int rows = 2; rows <= 3; ++rows) {
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_curled_edge_strip(rows), false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(report.edge_strips_removed, 1);
+        EXPECT_EQ(mesh.boundary_loop_count(), 1);
+        EXPECT_EQ(mesh.component_count(), 1);
+    }
+    const TriangleSoup wide = make_curled_edge_strip(4);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(wide, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.edge_strips_removed, 0);
+    EXPECT_EQ(report.edge_strip_faces_removed, 0);
+    EXPECT(reason_is(report, 18, "cannot triangulate boundary"));
+    EXPECT(mesh.to_soup().faces == wide.faces);
+}
+
+// The removed strip is listed in the JSON report.
+void test_edge_strip_in_report_json() {
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_curled_edge_strip(1), false);
+    meshready::StatsReport stats;
+    stats.input_format = "ply_binary_little_endian";
+    stats.output_format = "ply_binary_little_endian";
+    stats.fill_holes_applied = true;
+    stats.fill_holes = meshready::fill_small_holes(mesh, 128);
+    stats.stats = mesh.stats();
+    const std::string text = meshready::stats_report_json(stats);
+    EXPECT(text.find("\"edge_strips_removed\": 1") != std::string::npos);
+    EXPECT(text.find("\"edge_strip_faces_removed\": 17") != std::string::npos);
+    EXPECT(text.find("{\"hole_edges\": 18, \"faces\": 17, \"min\": [") != std::string::npos);
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -1546,6 +1650,9 @@ int main() {
     test_twisted_loop_on_thin_crest_fills();
     test_twisted_loops_close_cleanly();
     test_twisted_loop_blocked_by_other_face_stays_open();
+    test_curled_edge_strip_is_removed();
+    test_wide_edge_strip_is_kept();
+    test_edge_strip_in_report_json();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

@@ -1511,6 +1511,202 @@ bool split_non_manifold_vertices(HalfedgeMesh& mesh) {
     return true;
 }
 
+// --- Thin strips at the outer edge --------------------------------------
+//
+// A scan's open edge can end in a narrow, curled tongue of faces with a slit
+// behind it. The slit is a hole that no clean patch can close. Removing the
+// tongue joins the slit to the outer boundary instead.
+
+// A strip is at most this many edges wide: every corner of a removed face
+// is within this many edges of the hole and of the outer boundary.
+constexpr int kEdgeStripHops = 3;
+
+bool same_position(const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+// Index in `loops` of the loop that has `size` vertices and contains
+// `first`, or -1.
+int find_loop_at(const std::vector<HalfedgeMesh::BoundaryLoop>& loops, const TriangleSoup& soup,
+                 const Vec3& first, std::size_t size) {
+    for (int index = 0; index < static_cast<int>(loops.size()); ++index) {
+        const HalfedgeMesh::BoundaryLoop& loop = loops[static_cast<std::size_t>(index)];
+        if (loop.vertices.size() != size) {
+            continue;
+        }
+        for (const int vertex : loop.vertices) {
+            if (same_position(soup.vertices[static_cast<std::size_t>(vertex)], first)) {
+                return index;
+            }
+        }
+    }
+    return -1;
+}
+
+int flagged_loop_count(const std::vector<HalfedgeMesh::BoundaryLoop>& loops) {
+    int count = 0;
+    for (const HalfedgeMesh::BoundaryLoop& loop : loops) {
+        count += loop.nonmanifold_edge || loop.nonmanifold_vertex ? 1 : 0;
+    }
+    return count;
+}
+
+// Try to open hole `hole` into outer boundary `outer` (indices in `loops`,
+// the loops of `mesh`) by removing the strip of faces between them. On
+// success the mesh is replaced and the strip is described in `strip`.
+bool remove_edge_strip(HalfedgeMesh& mesh, const std::vector<HalfedgeMesh::BoundaryLoop>& loops,
+                       int hole, int outer, EdgeStrip& strip) {
+    const TriangleSoup soup = mesh.to_soup();
+    const HalfedgeMesh::BoundaryLoop& hole_loop = loops[static_cast<std::size_t>(hole)];
+    const HalfedgeMesh::BoundaryLoop& outer_loop = loops[static_cast<std::size_t>(outer)];
+    const auto point = [&soup](int vertex) { return to_dvec(soup.vertices[static_cast<std::size_t>(vertex)]); };
+    const std::size_t hole_count = hole_loop.vertices.size();
+
+    // Hop distance (along edges) from each loop, up to kEdgeStripHops.
+    std::vector<std::vector<int>> neighbors(soup.vertices.size());
+    for (const std::array<int, 3>& face : soup.faces) {
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            neighbors[static_cast<std::size_t>(face[corner])].push_back(face[(corner + 1) % 3]);
+            neighbors[static_cast<std::size_t>(face[(corner + 1) % 3])].push_back(face[corner]);
+        }
+    }
+    const auto hops_from = [&](const std::vector<int>& start) {
+        std::unordered_map<int, int> distance;
+        std::vector<int> frontier;
+        for (const int vertex : start) {
+            if (distance.emplace(vertex, 0).second) {
+                frontier.push_back(vertex);
+            }
+        }
+        for (int hop = 1; hop <= kEdgeStripHops && !frontier.empty(); ++hop) {
+            std::vector<int> next;
+            for (const int vertex : frontier) {
+                for (const int other : neighbors[static_cast<std::size_t>(vertex)]) {
+                    if (distance.emplace(other, hop).second) {
+                        next.push_back(other);
+                    }
+                }
+            }
+            frontier.swap(next);
+        }
+        return distance;
+    };
+    const std::unordered_map<int, int> from_hole = hops_from(hole_loop.vertices);
+    const std::unordered_map<int, int> from_outer = hops_from(outer_loop.vertices);
+    // A corner is between the two loops when a path of at most `width`
+    // edges runs from the hole through it to the outer boundary.
+    const auto between = [&](int vertex, int width) {
+        const auto hole_hops = from_hole.find(vertex);
+        const auto outer_hops = from_outer.find(vertex);
+        return hole_hops != from_hole.end() && outer_hops != from_outer.end() &&
+               hole_hops->second + outer_hops->second <= width;
+    };
+
+    // Try the narrowest strip first, so no more of the scan is removed
+    // than needed.
+    for (int width = 1; width <= kEdgeStripHops; ++width) {
+        // Candidate faces, and the strip reached from the hole through shared edges.
+        std::unordered_set<int> hole_vertices(hole_loop.vertices.begin(), hole_loop.vertices.end());
+        std::unordered_set<int> outer_vertices(outer_loop.vertices.begin(), outer_loop.vertices.end());
+        std::unordered_map<std::uint64_t, std::vector<int>> candidates_at_edge;
+        std::vector<int> seeds;
+        for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            if (!between(corners[0], width) || !between(corners[1], width) || !between(corners[2], width)) {
+                continue;
+            }
+            bool on_hole = false;
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                on_hole = on_hole || hole_vertices.count(corners[corner]) != 0;
+                candidates_at_edge[undirected_edge_key(corners[corner], corners[(corner + 1) % 3])].push_back(face);
+            }
+            if (on_hole) {
+                seeds.push_back(face);
+            }
+        }
+        const int max_faces = std::max(16, 4 * static_cast<int>(hole_count));
+        std::unordered_set<int> chosen(seeds.begin(), seeds.end());
+        std::vector<int> stack(seeds.begin(), seeds.end());
+        while (!stack.empty() && static_cast<int>(chosen.size()) <= max_faces) {
+            const int face = stack.back();
+            stack.pop_back();
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                for (const int other : candidates_at_edge[undirected_edge_key(corners[corner], corners[(corner + 1) % 3])]) {
+                    if (chosen.insert(other).second) {
+                        stack.push_back(other);
+                    }
+                }
+            }
+        }
+        if (chosen.empty() || static_cast<int>(chosen.size()) > max_faces) {
+            continue;
+        }
+        bool touches_outer = false;
+        for (const int face : chosen) {
+            for (const int vertex : soup.faces[static_cast<std::size_t>(face)]) {
+                touches_outer = touches_outer || outer_vertices.count(vertex) != 0;
+            }
+        }
+        if (!touches_outer) {
+            continue;
+        }
+
+        // Rebuild without the strip. Corners left without a face are dropped;
+        // vertices that were already unused stay.
+        std::vector<bool> used_before(soup.vertices.size(), false);
+        std::vector<bool> used_after(soup.vertices.size(), false);
+        for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+            for (const int vertex : soup.faces[static_cast<std::size_t>(face)]) {
+                used_before[static_cast<std::size_t>(vertex)] = true;
+                if (chosen.count(face) == 0) {
+                    used_after[static_cast<std::size_t>(vertex)] = true;
+                }
+            }
+        }
+        TriangleSoup kept;
+        std::vector<int> remap(soup.vertices.size(), -1);
+        for (std::size_t vertex = 0; vertex < soup.vertices.size(); ++vertex) {
+            if (used_before[vertex] && !used_after[vertex]) {
+                continue;
+            }
+            remap[vertex] = static_cast<int>(kept.vertices.size());
+            kept.vertices.push_back(soup.vertices[vertex]);
+        }
+        std::array<double, 3> box_min{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+                                      std::numeric_limits<double>::infinity()};
+        std::array<double, 3> box_max{-box_min[0], -box_min[1], -box_min[2]};
+        for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+            const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+            if (chosen.count(face) != 0) {
+                for (const int vertex : corners) {
+                    const DVec3 p = point(vertex);
+                    const double values[3] = {p.x, p.y, p.z};
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        box_min[axis] = std::min(box_min[axis], values[axis]);
+                        box_max[axis] = std::max(box_max[axis], values[axis]);
+                    }
+                }
+                continue;
+            }
+            kept.faces.push_back({remap[static_cast<std::size_t>(corners[0])], remap[static_cast<std::size_t>(corners[1])],
+                                  remap[static_cast<std::size_t>(corners[2])]});
+        }
+        HalfedgeMesh opened = HalfedgeMesh::from_soup(kept, false, mesh.skipped_degenerate_face_count());
+        const std::vector<HalfedgeMesh::BoundaryLoop> after = opened.boundary_loops();
+        if (after.size() + 1 != loops.size() || opened.component_count() != mesh.component_count() ||
+            opened.non_manifold_edge_count() != mesh.non_manifold_edge_count() ||
+            flagged_loop_count(after) > flagged_loop_count(loops)) {
+            continue;
+        }
+        mesh = std::move(opened);
+        strip.hole_edges = static_cast<int>(hole_count);
+        strip.faces = static_cast<int>(chosen.size());
+        strip.min = box_min;
+        strip.max = box_max;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 
@@ -1839,6 +2035,57 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             filled_largest = true;
         }
     }
+    // Holes that still cannot be triangulated: open the ones that are cut
+    // off from the outer boundary only by a thin strip of faces.
+    std::vector<std::size_t> twisted;
+    for (std::size_t index = 0; index < loops.size(); ++index) {
+        if (reasons[index] != nullptr && std::strcmp(reasons[index], "cannot triangulate boundary") == 0) {
+            twisted.push_back(index);
+        }
+    }
+    if (!twisted.empty()) {
+        std::vector<Vec3> outer_first;
+        for (std::size_t index = 0; index < loops.size(); ++index) {
+            if (reasons[index] == kOuterBoundaryReason) {
+                outer_first.push_back(positions[static_cast<std::size_t>(loops[index].vertices.front())]);
+            }
+        }
+        for (const std::size_t index : twisted) {
+            const TriangleSoup current = mesh.to_soup();
+            const std::vector<HalfedgeMesh::BoundaryLoop> now = mesh.boundary_loops();
+            const int hole = find_loop_at(now, current,
+                                          positions[static_cast<std::size_t>(loops[index].vertices.front())],
+                                          loops[index].vertices.size());
+            if (hole < 0) {
+                continue;
+            }
+            // Outer boundaries keep their length until a strip joins one, so
+            // they are found by their first vertex and any length.
+            for (std::size_t outer = 0; outer < outer_first.size(); ++outer) {
+                int found = -1;
+                for (int candidate = 0; candidate < static_cast<int>(now.size()) && found < 0; ++candidate) {
+                    if (candidate == hole) {
+                        continue;
+                    }
+                    for (const int vertex : now[static_cast<std::size_t>(candidate)].vertices) {
+                        if (same_position(current.vertices[static_cast<std::size_t>(vertex)], outer_first[outer])) {
+                            found = candidate;
+                            break;
+                        }
+                    }
+                }
+                EdgeStrip strip;
+                if (found >= 0 && remove_edge_strip(mesh, now, hole, found, strip)) {
+                    report.edge_strips_removed += 1;
+                    report.edge_strip_faces_removed += strip.faces;
+                    report.edge_strips.push_back(strip);
+                    reasons[index] = nullptr;
+                    break;
+                }
+            }
+        }
+    }
+
     for (std::size_t index = 0; index < loops.size(); ++index) {
         if (reasons[index] != nullptr) {
             skip_loop(report, static_cast<int>(loops[index].vertices.size()), reasons[index]);

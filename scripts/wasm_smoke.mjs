@@ -157,6 +157,29 @@ for (const [name, expectRemoved, expectAdded] of [
         `${name} flags do not match the ${added} added faces`);
 }
 
+// A hole that cannot be triangulated, cut off from the outer edge by a thin
+// curled strip, opens into the outer edge: the strip's 17 faces go, nothing
+// is added, and the report says where the strip was.
+{
+    const name = "curled_edge_strip.ply";
+    const input = new Uint8Array(readFileSync(path.join(root, "data/synthetic", name)));
+    const opened = repair(input, name, 128);
+    assert(opened.ok, `${name}: ${opened.error}`);
+    const openedFill = JSON.parse(opened.reportJson).repairs.fill_small_holes;
+    assert(openedFill.edge_strips_removed === 1, `${name} edge_strips_removed ${openedFill.edge_strips_removed}`);
+    assert(openedFill.edge_strip_faces_removed === 17,
+        `${name} edge_strip_faces_removed ${openedFill.edge_strip_faces_removed}`);
+    assert(openedFill.holes_filled === 0 && openedFill.faces_added === 0, `${name} filled a hole`);
+    assert(Array.isArray(openedFill.edge_strips) && openedFill.edge_strips.length === 1,
+        `${name} edge_strips list`);
+    const strip = openedFill.edge_strips[0];
+    assert(strip.hole_edges === 18 && strip.faces === 17, `${name} strip ${JSON.stringify(strip)}`);
+    assert(strip.min.length === 3 && strip.max.length === 3, `${name} strip bounds`);
+    const openedFlags = addedFlags(opened.ply);
+    assert(openedFlags.length === 464 - 17, `${name} face count ${openedFlags.length}`);
+    assert(openedFlags.every((flag) => flag === 0), `${name} marked faces as added`);
+}
+
 // Each separate piece keeps its outer boundary. In the ring, the hole has
 // more edges (32) than the outer rim (8) and is still the one that is filled.
 for (const [name, expectFilled, expectAdded, expectKept] of [

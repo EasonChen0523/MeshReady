@@ -391,7 +391,7 @@ for (const marker of ['id="floating"', 'id="patch-body"', "legend-icon icon-floa
     assert(indexHtml.includes(marker), `index.html missing ${marker}`);
 }
 for (const marker of ["Degenerate removed", "Floating pieces", "Filled patches", "Holes left open",
-        "renderOpenHoles", "focusPiece",
+        "Edge strips removed", "edgeStripList", "edge_strip_faces_removed", "renderOpenHoles", "focusPiece",
         "setMarker", "fragmentMask", "renderPatches", "left: ${leftText}"]) {
     assert(mainJs.includes(marker), `main.js missing ${marker}`);
 }

@@ -2,6 +2,7 @@
 
 #include "meshready/halfedge_mesh.hpp"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,16 @@ namespace meshready {
 struct SkippedBoundary {
     int edge_count = 0;
     std::string reason;
+};
+
+// A thin strip of faces that fill_small_holes removed between a hole it
+// could not triangulate and the outer boundary next to it. The hole then
+// joins the outer boundary. min and max bound the removed faces.
+struct EdgeStrip {
+    int hole_edges = 0;
+    int faces = 0;
+    std::array<double, 3> min{};
+    std::array<double, 3> max{};
 };
 
 // Result of one repair pass. Each pass fills only the counters it owns:
@@ -30,6 +41,12 @@ struct RepairReport {
     // fill_small_holes). A hole that stays open keeps its faces and does not
     // count here.
     int rim_spike_faces_removed = 0;
+    // Holes that could not be triangulated and were opened into the outer
+    // boundary by removing the thin strip of faces between them (see
+    // fill_small_holes). Such a hole is neither filled nor skipped.
+    int edge_strips_removed = 0;
+    int edge_strip_faces_removed = 0;
+    std::vector<EdgeStrip> edge_strips;
     // True when the largest boundary loop is still present in the mesh
     // after repair. Despite the name, this does not necessarily mean the
     // loop was deliberately preserved: it is also true when the largest
@@ -192,6 +209,17 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // triangulated again by smallest worst dihedral angle, then area, and that
 // patch is used only if no triangle folds back over a neighbor by more than
 // 135 degrees and no triangle passes through another or through the mesh.
+//
+// A hole that still cannot be triangulated is opened into the outer
+// boundary when only a thin strip of faces separates the two. Counting
+// steps along mesh edges, a corner belongs to the strip when its steps to
+// the hole plus its steps to the outer boundary are at most the strip width,
+// tried from 1 to 3 (the narrowest that works is used). The strip is the
+// faces with all corners in it, reached from the hole, and must touch the
+// outer boundary; it holds at most four faces per hole edge (16 at least).
+// The strip is removed only if that leaves one loop fewer, the same number
+// of pieces and no new non-manifold geometry; otherwise the hole is kept
+// and skipped as before. Corners left without a face are dropped.
 //
 // TODO(repair): Liepa 2003 also refines new triangles to the surrounding edge
 // length and fairs only the new interior vertices. This pass does neither, so

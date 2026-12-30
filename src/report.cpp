@@ -160,6 +160,32 @@ std::string stats_report_json(const StatsReport& report) {
         out << "      \"faces_added\": " << fill.faces_added << ",\n";
         out << "      \"vertices_added\": " << fill.vertices_added << ",\n";
         out << "      \"rim_spike_faces_removed\": " << fill.rim_spike_faces_removed << ",\n";
+        out << "      \"edge_strips_removed\": " << fill.edge_strips_removed << ",\n";
+        out << "      \"edge_strip_faces_removed\": " << fill.edge_strip_faces_removed << ",\n";
+        out << "      \"edge_strips\": [";
+        if (fill.edge_strips.empty()) {
+            out << "],\n";
+        } else {
+            out << "\n";
+            const auto triple = [&out](const std::array<double, 3>& value) {
+                out << "[" << format_double(value[0]) << ", " << format_double(value[1]) << ", "
+                    << format_double(value[2]) << "]";
+            };
+            for (std::size_t index = 0; index < fill.edge_strips.size(); ++index) {
+                const EdgeStrip& strip = fill.edge_strips[index];
+                out << "        {\"hole_edges\": " << strip.hole_edges << ", \"faces\": " << strip.faces
+                    << ", \"min\": ";
+                triple(strip.min);
+                out << ", \"max\": ";
+                triple(strip.max);
+                out << "}";
+                if (index + 1 != fill.edge_strips.size()) {
+                    out << ",";
+                }
+                out << "\n";
+            }
+            out << "      ],\n";
+        }
         out << "      \"outer_boundaries_kept\": " << fill.outer_boundaries_kept << ",\n";
         out << "      \"largest_boundary_preserved\": "
             << (fill.largest_boundary_preserved ? "true" : "false") << ",\n";
