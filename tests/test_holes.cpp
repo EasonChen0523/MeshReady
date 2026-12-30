@@ -1261,6 +1261,254 @@ void test_fill_outer_boundaries_option() {
     expect_consistent_orientation(all.to_soup());
 }
 
+// --- Twisted loops ----------------------------------------------------------
+
+// Uniform value in [-1, 1) from integers, the same on every platform.
+double hashed_unit(std::uint64_t seed, int i, int j, int axis) {
+    std::uint64_t z = seed * 0x9E3779B97F4A7C15ULL + (static_cast<std::uint64_t>(i) << 40) +
+                      (static_cast<std::uint64_t>(j) << 20) + static_cast<std::uint64_t>(axis);
+    z += 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    return static_cast<double>(z >> 11) / static_cast<double>(1ULL << 53) * 2.0 - 1.0;
+}
+
+struct CrestHole {
+    double half_angle = 0.05;  // each wall leans this far from vertical (radians)
+    double radius = 0.05;      // rounding of the crest
+    int below_a = 1;           // hole rows on side A of the crest
+    int below_b = 2;           // hole rows on side B
+    int length = 5;            // hole cells along the crest
+    double jitter = 0.1;       // vertex noise, as a fraction of the cell size
+    std::uint64_t seed = 0;
+};
+
+// A thin ridge, like the cutting edge of an incisor: two nearly parallel walls
+// joined by a rounded crest, 20 cells along the crest and 40 across, cell size
+// 0.2. A hole wraps over the crest, and every vertex carries a little noise.
+// Seen along the hole's average normal the noisy walls overlap, so no patch
+// can face that one direction everywhere.
+TriangleSoup make_crest_hole(const CrestHole& hole) {
+    constexpr int kAlong = 20;
+    constexpr int kAcross = 40;
+    constexpr double kCell = 0.2;
+    constexpr double kPi = 3.14159265358979323846;
+    const double arc = hole.radius * (kPi / 2 - hole.half_angle);
+    const auto profile = [&](double s, double& y, double& z) {
+        const double a = std::abs(s);
+        const double sign = s < 0 ? -1.0 : 1.0;
+        if (a <= arc) {
+            y = sign * hole.radius * std::sin(a / hole.radius);
+            z = hole.radius * std::cos(a / hole.radius) - hole.radius;
+            return;
+        }
+        const double t = kPi / 2 - hole.half_angle;
+        const double wall = a - arc;
+        y = sign * (hole.radius * std::sin(t) + wall * std::sin(hole.half_angle));
+        z = hole.radius * std::cos(t) - hole.radius - wall * std::cos(hole.half_angle);
+    };
+    TriangleSoup soup;
+    const double noise = hole.jitter * kCell;
+    for (int j = 0; j <= kAcross; ++j) {
+        for (int i = 0; i <= kAlong; ++i) {
+            double y = 0;
+            double z = 0;
+            profile((j - kAcross / 2) * kCell, y, z);
+            soup.vertices.push_back(Vec3{static_cast<float>(i * kCell + noise * hashed_unit(hole.seed, i, j, 0)),
+                                         static_cast<float>(y + noise * hashed_unit(hole.seed, i, j, 1)),
+                                         static_cast<float>(z + noise * hashed_unit(hole.seed, i, j, 2))});
+        }
+    }
+    const auto index_of = [](int i, int j) { return j * (kAlong + 1) + i; };
+    for (int j = 0; j < kAcross; ++j) {
+        for (int i = 0; i < kAlong; ++i) {
+            if (i >= 6 && i < 6 + hole.length && j >= kAcross / 2 - hole.below_a &&
+                j < kAcross / 2 + hole.below_b) {
+                continue;
+            }
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j), index_of(i + 1, j + 1)});
+            soup.faces.push_back({index_of(i, j), index_of(i + 1, j + 1), index_of(i, j + 1)});
+        }
+    }
+    return soup;
+}
+
+struct DPoint {
+    double x = 0;
+    double y = 0;
+    double z = 0;
+};
+
+DPoint point_of(const TriangleSoup& soup, int vertex) {
+    const Vec3& v = soup.vertices[static_cast<std::size_t>(vertex)];
+    return DPoint{v.x, v.y, v.z};
+}
+
+DPoint minus(const DPoint& a, const DPoint& b) { return DPoint{a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+DPoint cross_of(const DPoint& a, const DPoint& b) {
+    return DPoint{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+double dot_of(const DPoint& a, const DPoint& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+double norm_of(const DPoint& a) { return std::sqrt(dot_of(a, a)); }
+
+DPoint normal_of(const TriangleSoup& soup, const std::array<int, 3>& face) {
+    const DPoint a = point_of(soup, face[0]);
+    return cross_of(minus(point_of(soup, face[1]), a), minus(point_of(soup, face[2]), a));
+}
+
+// Brute-force test written independently of the library: segment p-q passes
+// through the inside of triangle a-b-c.
+bool segment_pierces(const DPoint& p, const DPoint& q, const DPoint& a, const DPoint& b, const DPoint& c) {
+    const DPoint e1 = minus(b, a);
+    const DPoint e2 = minus(c, a);
+    const DPoint d = minus(q, p);
+    const DPoint h = cross_of(d, e2);
+    const double det = dot_of(e1, h);
+    if (std::abs(det) < 1e-12 * norm_of(e1) * norm_of(e2) * norm_of(d)) {
+        return false;
+    }
+    const DPoint s = minus(p, a);
+    const double u = dot_of(s, h) / det;
+    const DPoint w = cross_of(s, e1);
+    const double v = dot_of(d, w) / det;
+    const double t = dot_of(e2, w) / det;
+    return u > 1e-7 && v > 1e-7 && u + v < 1 - 1e-7 && t > 1e-7 && t < 1 - 1e-7;
+}
+
+bool faces_cross(const TriangleSoup& soup, const std::array<int, 3>& first, const std::array<int, 3>& second) {
+    int shared = 0;
+    for (const int a : first) {
+        shared += static_cast<int>(std::count(second.begin(), second.end(), a));
+    }
+    if (shared >= 2) {
+        return false;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::array<int, 3>& edges = pass == 0 ? first : second;
+        const std::array<int, 3>& face = pass == 0 ? second : first;
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int from = edges[corner];
+            const int to = edges[(corner + 1) % 3];
+            if (std::count(face.begin(), face.end(), from) != 0 || std::count(face.begin(), face.end(), to) != 0) {
+                continue;
+            }
+            if (segment_pierces(point_of(soup, from), point_of(soup, to), point_of(soup, face[0]),
+                                point_of(soup, face[1]), point_of(soup, face[2]))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// The new faces (the last `added`) have area, do not fold back over any face
+// they share an edge with (normals at most 135 degrees apart), and do not pass
+// through any face of the mesh.
+void expect_clean_patch(const TriangleSoup& soup, int added) {
+    const int first = static_cast<int>(soup.faces.size()) - added;
+    constexpr double kFoldCosine = -0.70710678118654752440;
+    for (int face = first; face < static_cast<int>(soup.faces.size()); ++face) {
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        const DPoint normal = normal_of(soup, corners);
+        EXPECT(0.5 * norm_of(normal) > 1e-14);
+        for (int other = 0; other < static_cast<int>(soup.faces.size()); ++other) {
+            if (other == face) {
+                continue;
+            }
+            const std::array<int, 3>& near = soup.faces[static_cast<std::size_t>(other)];
+            int shared = 0;
+            for (const int vertex : corners) {
+                shared += static_cast<int>(std::count(near.begin(), near.end(), vertex));
+            }
+            if (shared == 2) {
+                const DPoint neighbor = normal_of(soup, near);
+                EXPECT(dot_of(normal, neighbor) >= kFoldCosine * norm_of(normal) * norm_of(neighbor));
+            }
+            EXPECT(!faces_cross(soup, corners, near));
+        }
+    }
+}
+
+// A hole wrapped over a thin noisy crest used to be skipped as "cannot
+// triangulate boundary". It is now closed with a patch that does not fold
+// back or pass through the mesh, and the surface around it is unchanged.
+void test_twisted_loop_on_thin_crest_fills() {
+    const TriangleSoup soup = make_crest_hole(CrestHole{});
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    expect_loops(mesh, {16, 120});
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.faces_added, 14);
+    EXPECT_EQ(report.outer_boundaries_kept, 1);
+    EXPECT_EQ(report.holes_skipped, 1);
+    EXPECT(reason_is(report, 120, kOuter));
+    expect_loops(mesh, {120});
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT(keeps_all_faces(soup, after));
+    EXPECT(after.vertices == soup.vertices);
+    expect_consistent_orientation(after);
+    expect_clean_patch(after, report.faces_added);
+    expect_idempotent(mesh, 128);
+}
+
+// The same kind of hole across a range of crest shapes, hole sizes and noise
+// levels: every one closes, and every patch is clean.
+void test_twisted_loops_close_cleanly() {
+    int cases = 0;
+    for (const double half_angle : {0.05, 0.3}) {
+        for (const double radius : {0.05, 0.5}) {
+            for (const int below_a : {1, 3, 6}) {
+                for (const int below_b : {2, 5}) {
+                    for (const double jitter : {0.1, 0.2}) {
+                        CrestHole hole;
+                        hole.half_angle = half_angle;
+                        hole.radius = radius;
+                        hole.below_a = below_a;
+                        hole.below_b = below_b;
+                        hole.length = 3 + (cases % 3) * 2;
+                        hole.jitter = jitter;
+                        hole.seed = static_cast<std::uint64_t>(cases);
+                        ++cases;
+                        const TriangleSoup soup = make_crest_hole(hole);
+                        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+                        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+                        EXPECT_EQ(report.holes_filled, 1);
+                        EXPECT_EQ(report.holes_skipped, 1);
+                        EXPECT_EQ(mesh.boundary_loop_count(), 1);
+                        EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+                        const TriangleSoup after = mesh.to_soup();
+                        EXPECT(keeps_all_faces(soup, after));
+                        expect_clean_patch(after, report.faces_added);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The second attempt is only used when its patch is clean. Here a separate
+// thin plate stands across the hole, so any patch would pass through it: the
+// hole stays open and the mesh is unchanged.
+void test_twisted_loop_blocked_by_other_face_stays_open() {
+    TriangleSoup soup = make_crest_hole(CrestHole{});
+    TriangleSoup plate;
+    // A triangle across the crest at x = 1.5 (mid-hole), from well above the
+    // crest down through both walls.
+    plate.vertices = {{1.5f, -1.0f, -1.5f}, {1.5f, 1.0f, -1.5f}, {1.5f, 0.0f, 1.0f}};
+    plate.faces = {{0, 1, 2}};
+    append_soup(soup, plate, 0.0);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 0);
+    EXPECT(reason_is(report, 16, "cannot triangulate boundary"));
+    EXPECT(mesh.to_soup().faces == soup.faces);
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -1295,6 +1543,9 @@ int main() {
     test_broken_outer_boundary();
     test_multiple_open_pieces();
     test_fill_outer_boundaries_option();
+    test_twisted_loop_on_thin_crest_fills();
+    test_twisted_loops_close_cleanly();
+    test_twisted_loop_blocked_by_other_face_stays_open();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;
