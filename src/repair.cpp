@@ -1316,7 +1316,8 @@ bool patch_is_clear(const FairPatch& patch, const PreparedLoop& loop, const Tria
 // when the result is not better than the flat lid or fails a check.
 FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<int, 3>>& lid,
                        const TriangleSoup& soup, const std::vector<int>& faces_at_rim,
-                       const std::vector<int>& removed, const std::vector<int>& ignored) {
+                       const std::vector<int>& removed, const std::vector<int>& ignored,
+                       HoleDiagnosis* info) {
     FairPatch patch;
     patch.rim = static_cast<int>(loop.ids.size());
     patch.points = loop.points;
@@ -1370,8 +1371,15 @@ FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<in
     }
 
     const double before = patch_worst_bend(patch, loop);
+    constexpr double kDegrees = 180.0 / kPi;
+    if (info != nullptr) {
+        info->lid_bend = before * kDegrees;
+    }
     refine_patch(patch, sigma, loop);
     if (static_cast<int>(patch.points.size()) == patch.rim) {
+        if (info != nullptr) {
+            info->smooth_note = "no new vertices";
+        }
         return {};  // already as fine as the mesh around it
     }
     constexpr double kFold = 3.0 * kPi / 4.0;
@@ -1387,7 +1395,19 @@ FairPatch smooth_patch(const PreparedLoop& loop, const std::vector<std::array<in
             fair_patch(trial, ring_local, ring, with_rim);
         }
         const double after = patch_worst_bend(trial, loop);
-        if (after < before && after <= kFold && patch_is_clear(trial, loop, soup, ignored)) {
+        const char* note = nullptr;
+        if (!(after < before)) {
+            note = "not smoother";
+        } else if (after > kFold) {
+            note = "folds over 135";
+        } else if (!patch_is_clear(trial, loop, soup, ignored)) {
+            note = "crosses mesh";
+        }
+        if (info != nullptr) {
+            (with_rim ? info->smooth_bend : info->membrane_bend) = after * kDegrees;
+            (with_rim ? info->smooth_note : info->membrane_note) = note != nullptr ? note : "used";
+        }
+        if (note == nullptr) {
             return trial;
         }
     }
@@ -1675,6 +1695,107 @@ bool find_rim_flaps(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, cons
     result.faces = std::move(chosen);
     result.loop = std::move(opened_loop);
     return true;
+}
+
+// Numbers about the old faces around a hole, for HoleDiagnosis: slivers on
+// the rim, edges within two rings of it that bend over 90 degrees, and the
+// pieces those edges cut the faces at the hole into. `found` is the loop as
+// found, `loop` with the rim spikes taken off.
+void describe_rim(const HalfedgeMesh::BoundaryLoop& found, const HalfedgeMesh::BoundaryLoop& loop,
+                  const std::vector<int>& spikes, const TriangleSoup& soup, const FacesAtVertex& at,
+                  HoleDiagnosis& info) {
+    const std::unordered_set<int> gone(spikes.begin(), spikes.end());
+    std::array<double, 3> sum{};
+    for (const int vertex : found.vertices) {
+        const Vec3& p = soup.vertices[static_cast<std::size_t>(vertex)];
+        sum[0] += p.x;
+        sum[1] += p.y;
+        sum[2] += p.z;
+    }
+    const double count = static_cast<double>(std::max<std::size_t>(found.vertices.size(), 1));
+    info.center = {sum[0] / count, sum[1] / count, sum[2] / count};
+
+    std::vector<int> ring;  // faces at the rim, then faces at their corners
+    std::unordered_set<int> in_ring;
+    for (const int vertex : loop.vertices) {
+        at.each(vertex, [&](int face) {
+            if (gone.count(face) == 0 && in_ring.insert(face).second) {
+                ring.push_back(face);
+                info.rim_slivers += soup_thin(soup, face) ? 1 : 0;
+            }
+        });
+    }
+    const std::size_t first_ring = ring.size();
+    for (std::size_t index = 0; index < first_ring; ++index) {
+        for (const int vertex : soup.faces[static_cast<std::size_t>(ring[index])]) {
+            at.each(vertex, [&](int face) {
+                if (gone.count(face) == 0 && in_ring.insert(face).second) {
+                    ring.push_back(face);
+                }
+            });
+        }
+    }
+    std::unordered_map<int, int> slot;
+    for (std::size_t index = 0; index < ring.size(); ++index) {
+        slot[ring[index]] = static_cast<int>(index);
+    }
+    std::vector<int> parent(ring.size());
+    for (std::size_t index = 0; index < ring.size(); ++index) {
+        parent[index] = static_cast<int>(index);
+    }
+    const auto find = [&parent](int item) {
+        while (parent[static_cast<std::size_t>(item)] != item) {
+            parent[static_cast<std::size_t>(item)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(item)])];
+            item = parent[static_cast<std::size_t>(item)];
+        }
+        return item;
+    };
+    for (std::size_t index = 0; index < ring.size(); ++index) {
+        const int face = ring[index];
+        const std::array<int, 3>& corners = soup.faces[static_cast<std::size_t>(face)];
+        const DVec3 normal = soup_normal(soup, face);
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const int a = corners[corner];
+            const int b = corners[(corner + 1) % 3];
+            at.each(a, [&](int other) {
+                if (other <= face || !face_has(soup.faces[static_cast<std::size_t>(other)], b)) {
+                    return;
+                }
+                const auto other_slot = slot.find(other);
+                if (other_slot == slot.end()) {
+                    return;
+                }
+                const double angle = dihedral_angle(normal, soup_normal(soup, other)) * 180.0 / kPi;
+                if (angle > 90) {
+                    ++info.fold_edges;
+                    info.max_fold = std::max(info.max_fold, angle);
+                } else {
+                    parent[static_cast<std::size_t>(find(static_cast<int>(index)))] = find(other_slot->second);
+                }
+            });
+        }
+    }
+    // Pieces that hold a face on the hole.
+    std::unordered_map<int, int> size;
+    for (std::size_t index = 0; index < ring.size(); ++index) {
+        ++size[find(static_cast<int>(index))];
+    }
+    std::unordered_set<int> at_hole;
+    const std::size_t edges = loop.vertices.size();
+    for (std::size_t index = 0; index < edges; ++index) {
+        const int owner = owner_of(soup, at, gone, loop.vertices[index], loop.vertices[(index + 1) % edges]);
+        const auto owner_slot = owner >= 0 ? slot.find(owner) : slot.end();
+        if (owner_slot != slot.end()) {
+            at_hole.insert(find(owner_slot->second));
+        }
+    }
+    for (const int root : at_hole) {
+        info.pieces.push_back(size[root]);
+    }
+    std::sort(info.pieces.begin(), info.pieces.end());
+    if (info.pieces.size() > 5) {
+        info.pieces.resize(5);
+    }
 }
 
 void skip_loop(RepairReport& report, int edge_count, const char* reason) {
@@ -2955,6 +3076,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
         bool ok = false;
         bool clear = false;
         double bend = kPi;
+        HoleDiagnosis info;
     };
     const auto plan = [&](const HalfedgeMesh::BoundaryLoop& loop, const std::vector<int>& removed, bool check) {
         HolePlan result;
@@ -2992,6 +3114,8 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             return result;
         }
         result.ok = true;
+        result.info.result = "lid";
+        result.info.faces_added = static_cast<int>(triangles.size());
         if (count <= 3) {
             return result;
         }
@@ -3033,7 +3157,7 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
                 });
             }
         }
-        FairPatch smooth = smooth_patch(prepared, shape.triangles, soup, faces_at_rim, removed, ignored);
+        FairPatch smooth = smooth_patch(prepared, shape.triangles, soup, faces_at_rim, removed, ignored, &result.info);
         if (!smooth.triangles.empty()) {
             const int base = static_cast<int>(positions.size());
             const auto id_of = [&](int at) {
@@ -3049,8 +3173,11 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             }
             shape = std::move(smooth);
             result.clear = true;
+            result.info.result = result.info.smooth_note == "used" ? "smooth" : "membrane";
         }
         result.bend = patch_worst_bend(shape, prepared);
+        result.info.faces_added = static_cast<int>(triangles.size());
+        result.info.vertices_added = static_cast<int>(result.patch.new_vertices.size());
         if (check && !result.clear) {
             result.clear = result.bend <= 3.0 * kPi / 4.0 && patch_is_clear(shape, prepared, soup, ignored);
         }
@@ -3068,24 +3195,45 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             spikes = strip_folded_spikes(loop, soup, rim_faces);
         }
         HolePlan best = plan(loop, spikes, false);
+        HoleDiagnosis info = best.info;
+        info.edges = static_cast<int>(loops[static_cast<std::size_t>(index)].vertices.size());
+        describe_rim(loops[static_cast<std::size_t>(index)], loop, spikes, soup, faces_at, info);
         if (!best.ok) {
+            info.result = "cannot triangulate";
+            report.hole_diagnoses.push_back(std::move(info));
             reason = "cannot triangulate boundary";
             continue;
         }
         // A flap on the rim: patch the hole without it, and keep that only
         // when it is clean and bends clearly less.
         RimFlaps flaps;
+        info.flap_note = loop.vertices.size() > 3 ? "none found" : "not tried";
         if (loop.vertices.size() > 3 &&
             find_rim_flaps(loop, index, soup, faces_at, vertex_loop, spikes, flaps)) {
+            info.flaps_found = flaps.flaps;
             std::vector<int> removed = spikes;
             removed.insert(removed.end(), flaps.faces.begin(), flaps.faces.end());
             HolePlan opened = plan(flaps.loop, removed, true);
-            if (opened.ok && opened.clear && opened.bend < best.bend - kFlapGain) {
-                opened.patch.flap_faces = static_cast<int>(flaps.faces.size());
-                opened.patch.flaps = flaps.flaps;
-                best = std::move(opened);
+            if (!opened.ok) {
+                info.flap_note = "cannot triangulate without them";
+            } else {
+                info.opened_bend = opened.bend * 180.0 / kPi;
+                if (!opened.clear) {
+                    info.flap_note = "not clean without them";
+                } else if (!(opened.bend < best.bend - kFlapGain)) {
+                    info.flap_note = "not 10 degrees better";
+                } else {
+                    info.flap_note = "used";
+                    info.result = "opened";
+                    info.faces_added = opened.info.faces_added;
+                    info.vertices_added = opened.info.vertices_added;
+                    opened.patch.flap_faces = static_cast<int>(flaps.faces.size());
+                    opened.patch.flaps = flaps.flaps;
+                    best = std::move(opened);
+                }
             }
         }
+        report.hole_diagnoses.push_back(std::move(info));
         patches.push_back(std::move(best.patch));
         patch_loop.push_back(index);
     }
