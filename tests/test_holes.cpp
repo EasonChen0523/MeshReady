@@ -2000,6 +2000,58 @@ void test_rim_sliver_does_not_block_smooth_patch() {
     EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
 }
 
+// --- Hole diagnosis ---------------------------------------------------------
+
+// The report says, per hole, which patch was used and why the others were
+// not. It changes nothing in the repair.
+void test_hole_diagnosis_explains_each_hole() {
+    {
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_bump_hole(BumpHole{}), false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(static_cast<int>(report.hole_diagnoses.size()), 1);
+        const meshready::HoleDiagnosis& item = report.hole_diagnoses.front();
+        EXPECT(item.result == "smooth");
+        EXPECT(item.smooth_note == "used");
+        EXPECT_EQ(item.faces_added, report.faces_added);
+        EXPECT_EQ(item.vertices_added, report.vertices_added);
+        EXPECT(item.lid_bend > 35 && item.smooth_bend < 25);
+        EXPECT(std::abs(item.center[0]) < 0.2 && std::abs(item.center[1]) < 0.2);
+        EXPECT(item.flap_note == "none found");
+    }
+    {
+        BumpHole hole;
+        hole.height = 0;
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(make_bump_hole(hole), false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        const meshready::HoleDiagnosis& item = report.hole_diagnoses.front();
+        EXPECT(item.result == "lid");
+        EXPECT(item.smooth_note == "not smoother");
+        EXPECT_EQ(item.fold_edges, 0);
+    }
+    {
+        BumpHole hole;
+        hole.height = 0;
+        const TriangleSoup soup = add_rim_flap(make_bump_hole(hole), hole, 1.0, 0.0, 110, 0.25);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        meshready::StatsReport stats;
+        stats.input_format = "ply_binary_little_endian";
+        stats.output_format = "ply_binary_little_endian";
+        stats.fill_holes_applied = true;
+        stats.fill_holes = meshready::fill_small_holes(mesh, 128);
+        stats.stats = mesh.stats();
+        const meshready::HoleDiagnosis& item = stats.fill_holes.hole_diagnoses.front();
+        EXPECT(item.result == "opened");
+        EXPECT(item.flap_note == "used");
+        EXPECT_EQ(item.flaps_found, 1);
+        EXPECT(item.fold_edges >= 1 && item.max_fold > 100);
+        EXPECT(!item.pieces.empty() && item.pieces.front() == 2);
+        const std::string text = meshready::stats_report_json(stats);
+        EXPECT(text.find("\"hole_diagnosis\": [") != std::string::npos);
+        EXPECT(text.find("\"result\": \"opened\"") != std::string::npos);
+        EXPECT(text.find("\"flap_note\": \"used\"") != std::string::npos);
+    }
+}
+
 int main() {
     test_open_cube_hole_closes();
     test_threshold_keeps_a_larger_hole();
@@ -2048,6 +2100,7 @@ int main() {
     test_rim_flap_is_taken_off();
     test_rim_flaps_on_curved_surface();
     test_rim_sliver_does_not_block_smooth_patch();
+    test_hole_diagnosis_explains_each_hole();
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed\n";
         return 1;

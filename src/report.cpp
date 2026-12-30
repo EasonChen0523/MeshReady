@@ -2,6 +2,7 @@
 
 #include "byte_io.hpp"
 
+#include <cmath>
 #include <charconv>
 #include <fstream>
 #include <sstream>
@@ -182,6 +183,41 @@ std::string stats_report_json(const StatsReport& report) {
                 triple(strip.max);
                 out << "}";
                 if (index + 1 != fill.edge_strips.size()) {
+                    out << ",";
+                }
+                out << "\n";
+            }
+            out << "      ],\n";
+        }
+        out << "      \"hole_diagnosis\": [";
+        if (fill.hole_diagnoses.empty()) {
+            out << "],\n";
+        } else {
+            out << "\n";
+            // Extreme coordinates can overflow; JSON has no infinity or NaN.
+            const auto angle = [](double value) {
+                return value >= 0 && std::isfinite(value) ? format_double(value) : std::string("-1");
+            };
+            const auto coordinate = [](double value) {
+                return std::isfinite(value) ? format_double(value) : std::string("null");
+            };
+            for (std::size_t index = 0; index < fill.hole_diagnoses.size(); ++index) {
+                const HoleDiagnosis& item = fill.hole_diagnoses[index];
+                out << "        {\"edges\": " << item.edges << ", \"center\": [" << coordinate(item.center[0])
+                    << ", " << coordinate(item.center[1]) << ", " << coordinate(item.center[2])
+                    << "], \"result\": \"" << json_escape(item.result) << "\", \"faces_added\": "
+                    << item.faces_added << ", \"vertices_added\": " << item.vertices_added
+                    << ", \"lid_bend\": " << angle(item.lid_bend) << ", \"smooth_bend\": " << angle(item.smooth_bend)
+                    << ", \"smooth_note\": \"" << json_escape(item.smooth_note) << "\", \"membrane_bend\": "
+                    << angle(item.membrane_bend) << ", \"membrane_note\": \"" << json_escape(item.membrane_note)
+                    << "\", \"rim_slivers\": " << item.rim_slivers << ", \"fold_edges\": " << item.fold_edges
+                    << ", \"max_fold\": " << angle(item.max_fold) << ", \"pieces\": [";
+                for (std::size_t piece = 0; piece < item.pieces.size(); ++piece) {
+                    out << (piece == 0 ? "" : ", ") << item.pieces[piece];
+                }
+                out << "], \"flaps_found\": " << item.flaps_found << ", \"opened_bend\": " << angle(item.opened_bend)
+                    << ", \"flap_note\": \"" << json_escape(item.flap_note) << "\"}";
+                if (index + 1 != fill.hole_diagnoses.size()) {
                     out << ",";
                 }
                 out << "\n";

@@ -24,6 +24,28 @@ struct EdgeStrip {
     std::array<double, 3> max{};
 };
 
+// What fill_small_holes saw at one hole it tried to fill, for diagnosis.
+// Angles are in degrees, -1 when not measured. It changes nothing.
+struct HoleDiagnosis {
+    int edges = 0;                    // boundary edges as found
+    std::array<double, 3> center{};   // mean of the rim vertices, file units
+    std::string result;               // "smooth", "membrane", "lid", "opened" or "cannot triangulate"
+    int faces_added = 0;              // faces of the patch that was planned
+    int vertices_added = 0;
+    double lid_bend = -1;             // sharpest bend of the flat lid
+    double smooth_bend = -1;          // of the smooth patch (umbrella twice)
+    std::string smooth_note;          // "used", "not smoother", "folds over 135", "crosses mesh", ...
+    double membrane_bend = -1;        // of the membrane patch (umbrella once)
+    std::string membrane_note;
+    int rim_slivers = 0;              // old faces at the rim under 5% height
+    int fold_edges = 0;               // edges within two rings of the rim bending over 90 degrees
+    double max_fold = 0;              // sharpest bend between two old faces there
+    std::vector<int> pieces;          // faces in each piece at the hole when cut at those edges, smallest first, at most 5
+    int flaps_found = 0;
+    double opened_bend = -1;          // of the patch without the flaps
+    std::string flap_note;            // "none found", "used", "not 10 degrees better", ...
+};
+
 // Result of one repair pass. Each pass fills only the counters it owns:
 // weld_duplicate_points fills vertices_merged, faces_removed,
 // duplicate_faces_removed, opposite_face_pairs_kept and weld_epsilon,
@@ -52,6 +74,8 @@ struct RepairReport {
     int edge_strips_removed = 0;
     int edge_strip_faces_removed = 0;
     std::vector<EdgeStrip> edge_strips;
+    // One entry per hole that a patch was planned for, in loop order.
+    std::vector<HoleDiagnosis> hole_diagnoses;
     // True when the largest boundary loop is still present in the mesh
     // after repair. Despite the name, this does not necessarily mean the
     // loop was deliberately preserved: it is also true when the largest

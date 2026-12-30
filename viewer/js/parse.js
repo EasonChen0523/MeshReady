@@ -1324,3 +1324,41 @@ export function addedPatches(positions, indices, added) {
         truncated: patches.length > MAX_LISTED_PIECES,
     };
 }
+
+// Plain text of the repair report's hole diagnosis, one line per hole, most
+// patch faces first (the order of the Filled patches list). Only numbers and
+// fixed words from the report: nothing else from the file.
+export function holeDiagnosisText(fill) {
+    const items = fill && Array.isArray(fill.hole_diagnosis) ? fill.hole_diagnosis.filter((item) => item) : [];
+    const num = (value, digits = 0) => {
+        const n = Number(value);
+        return Number.isFinite(n) && n >= 0 ? n.toFixed(digits) : "-";
+    };
+    const word = (value) => (typeof value === "string" && value ? value : "-");
+    const sorted = [...items].sort((a, b) => (Number(b.faces_added) || 0) - (Number(a.faces_added) || 0));
+    const lines = [`MeshReady hole diagnosis v1, ${sorted.length} holes`];
+    sorted.forEach((item, index) => {
+        const signed = Array.isArray(item.center)
+            ? item.center.map((value) => (Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "-")).join(",")
+            : "-";
+        const pieces = Array.isArray(item.pieces) && item.pieces.length ? item.pieces.map((p) => num(p)).join(",") : "-";
+        lines.push([
+            `#${index + 1}`,
+            `edges ${num(item.edges)}`,
+            `at ${signed}`,
+            `result ${word(item.result)}`,
+            `faces ${num(item.faces_added)}`,
+            `new_vertices ${num(item.vertices_added)}`,
+            `lid ${num(item.lid_bend)}`,
+            `smooth ${num(item.smooth_bend)} (${word(item.smooth_note)})`,
+            `membrane ${num(item.membrane_bend)} (${word(item.membrane_note)})`,
+            `rim_slivers ${num(item.rim_slivers)}`,
+            `fold_edges ${num(item.fold_edges)}`,
+            `max_fold ${num(item.max_fold)}`,
+            `pieces ${pieces}`,
+            `flaps ${num(item.flaps_found)}`,
+            `opened ${num(item.opened_bend)} (${word(item.flap_note)})`,
+        ].join(" | "));
+    });
+    return lines.join("\n");
+}

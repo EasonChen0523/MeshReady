@@ -1,5 +1,5 @@
 import * as THREE from "../vendor/three.module.js";
-import { MAX_MESH_BYTES } from "./parse.js";
+import { holeDiagnosisText, MAX_MESH_BYTES } from "./parse.js";
 import { createViewport } from "./view.js";
 
 const beforeCanvas = document.querySelector("#before-canvas");
@@ -577,6 +577,39 @@ function renderOpenHoles(mesh, reportJson) {
     if (strips) {
         document.querySelector("#patch-body").appendChild(strips);
     }
+    const diagnosis = holeDiagnosisPanel(reportData);
+    if (diagnosis) {
+        document.querySelector("#patch-body").appendChild(diagnosis);
+    }
+}
+
+// What the repair saw at each hole it tried to fill, as numbers, with a
+// Copy button so the text can be pasted elsewhere. Closed by default.
+function holeDiagnosisPanel(reportData) {
+    const fill = reportData && reportData.repairs && reportData.repairs.fill_small_holes;
+    if (!fill || typeof fill !== "object" || !Array.isArray(fill.hole_diagnosis) || fill.hole_diagnosis.length === 0) {
+        return null;
+    }
+    const text = holeDiagnosisText(fill);
+    const details = document.createElement("details");
+    details.className = "advanced piece-list";
+    const summary = document.createElement("summary");
+    summary.textContent = `Hole diagnosis (${fmtCount(fill.hole_diagnosis.length)})`;
+    summary.title = "For each hole the repair tried to fill: which patch it used, the sharpest bends, why a " +
+        "smooth patch was not used, and the old faces around the rim. Numbers only; Copy puts the text on the clipboard.";
+    details.appendChild(summary);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "piece-show";
+    button.textContent = "Copy";
+    button.addEventListener("click", () => copyTextLayered(text, "Hole diagnosis"));
+    details.appendChild(button);
+    const pre = document.createElement("pre");
+    pre.className = "meta";
+    pre.style.whiteSpace = "pre-wrap";
+    pre.textContent = text;
+    details.appendChild(pre);
+    return details;
 }
 
 // Thin strips at the outer edge that the repair removed so a hole it could

@@ -93,6 +93,18 @@ The report counts `rim_flaps_removed` and `rim_flap_faces_removed`, apart from `
 
 A face whose height is under 5% of its longest edge is a sliver: too thin to see, and its normal can point anywhere, so it can look folded back by 170 degrees while the surface looks smooth. When a smooth patch is judged, bends against an old sliver on the rim are not counted, and the check that nothing is crossed passes over rim slivers and the faces next to them: a sliver folded over its neighbor puts a rim corner a hair inside that neighbor, so every patch from that corner overlaps it by the sliver's width. Patch triangles are always counted. The viewer's Bend at rim and Bend inside leave out old slivers the same way.
 
+## Diagnosis
+
+The report lists, under `hole_diagnosis`, one entry per hole that a patch was planned for. It only describes what the pass saw and changes nothing:
+
+- `edges`, `center` (mean of the rim vertices), `faces_added` and `vertices_added` of the planned patch;
+- `result`: `smooth`, `membrane`, `lid` (the flat lid was kept), `opened` (flaps were taken off) or `cannot triangulate`;
+- `lid_bend`, `smooth_bend`, `membrane_bend`: sharpest bends in degrees, -1 when not measured, with `smooth_note` and `membrane_note` saying why a smooth patch was not used (`not smoother`, `folds over 135`, `crosses mesh`, `no new vertices`) or `used`;
+- around the rim: `rim_slivers` (old rim faces under 5% height), `fold_edges` and `max_fold` (edges between two old faces within two rings of the rim that bend more than 90 degrees, and the sharpest bend there), and `pieces`, the face counts of the pieces at the hole when those faces are cut apart along such edges, smallest first, at most five. A small piece is a flap; a piece of four or more faces is not taken off.
+- `flaps_found`, `opened_bend` and `flap_note` (`none found`, `used`, `not 10 degrees better`, `not clean without them`, `cannot triangulate without them`, `not tried`).
+
+The viewer shows the same as text under "Hole diagnosis", most patch faces first like the Filled patches list, with a Copy button. The text holds only these numbers and words.
+
 ## Thin strips at the outer edge
 
 The edge of a scan can be ragged: a thin strip of faces curls up and over a small hole just inside the edge. The hole then folds over itself and neither attempt above can patch it. When only that strip separates the hole from the outer boundary, the strip is removed and the hole becomes part of the outer boundary. Nothing is added; the scan just ends a little earlier there.
