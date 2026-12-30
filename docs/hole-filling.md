@@ -89,6 +89,18 @@ Each hole loses at most 12 faces this way. The hole is patched twice, with and w
 
 The report counts `rim_flaps_removed` and `rim_flap_faces_removed`, apart from `rim_spike_faces_removed`. The flaps' own corners are dropped when no other face uses them.
 
+## Folded rims
+
+Around some holes the old surface itself folds back over a wider area: a layer of the scan lies nearly flat on the surface beside the hole, or creases sharply along it. That is no small flap; it runs on into the surface, and any patch meets it at the same sharp fold. Here the faces along the fold go with the hole:
+
+1. Old faces within two rings of the rim are checked. A face folds back when its normal and that of an edge neighbor in those rings are more than 150 degrees apart (slivers under 5% height left out).
+2. Starting from folded faces on the rim itself, folded faces joined by edges make the first set; that set grown by one and by two layers of faces, still within the two rings, are the next two. A set over 64 faces is not tried.
+3. Each set is taken off with the hole when that leaves one simple loop that touches no other loop and stays within the hole size limit, and the larger hole is patched as usual.
+
+The trimmed patch replaces the one chosen before (lid, smooth, membrane or without flaps) only when it passes the clean check and its sharpest bend is at least 10 degrees lower than the lid's and lower than the patch chosen so far. Otherwise nothing is taken off. Faces at a fold of 150 degrees or less are never taken off this way.
+
+The report counts `rim_folds_removed` (holes trimmed) and `rim_fold_faces_removed`. In `hole_diagnosis`, `fold_faces`, `folded_bend` and `fold_note` (`none found`, `used`, `not 10 degrees better`, `not clean`, `cannot triangulate`, `no simple loop`, `loop over the limit`, `too many faces`, `not tried`) say what was tried, and `result` is `trimmed` when it was used.
+
 ## Slivers
 
 A face whose height is under 5% of its longest edge is a sliver: too thin to see, and its normal can point anywhere, so it can look folded back by 170 degrees while the surface looks smooth. When a smooth patch is judged, bends against an old sliver on the rim are not counted, and the check that nothing is crossed passes over rim slivers and the faces next to them: a sliver folded over its neighbor puts a rim corner a hair inside that neighbor, so every patch from that corner overlaps it by the sliver's width. Patch triangles are always counted. The viewer's Bend at rim and Bend inside leave out old slivers the same way.
@@ -98,7 +110,7 @@ A face whose height is under 5% of its longest edge is a sliver: too thin to see
 The report lists, under `hole_diagnosis`, one entry per hole that a patch was planned for. It only describes what the pass saw and changes nothing:
 
 - `edges`, `center` (mean of the rim vertices), `faces_added` and `vertices_added` of the planned patch;
-- `result`: `smooth`, `membrane`, `lid` (the flat lid was kept), `opened` (flaps were taken off) or `cannot triangulate`;
+- `result`: `smooth`, `membrane`, `lid` (the flat lid was kept), `opened` (flaps were taken off), `trimmed` (faces along a fold were taken off, see Folded rims) or `cannot triangulate`;
 - `lid_bend`, `smooth_bend`, `membrane_bend`: sharpest bends in degrees, -1 when not measured, with `smooth_note` and `membrane_note` saying why a smooth patch was not used (`not smoother`, `folds over 135`, `crosses mesh`, `no new vertices`) or `used`;
 - around the rim: `rim_slivers` (old rim faces under 5% height), `fold_edges` and `max_fold` (edges between two old faces within two rings of the rim that bend more than 90 degrees, and the sharpest bend there), and `pieces`, the face counts of the pieces at the hole when those faces are cut apart along such edges, smallest first, at most five. A small piece is a flap; a piece of four or more faces is not taken off.
 - `flaps_found`, `opened_bend` and `flap_note` (`none found`, `used`, `not 10 degrees better`, `not clean without them`, `cannot triangulate without them`, `not tried`).

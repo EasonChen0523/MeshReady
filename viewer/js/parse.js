@@ -1336,7 +1336,7 @@ export function holeDiagnosisText(fill) {
     };
     const word = (value) => (typeof value === "string" && value ? value : "-");
     const sorted = [...items].sort((a, b) => (Number(b.faces_added) || 0) - (Number(a.faces_added) || 0));
-    const lines = [`MeshReady hole diagnosis v1, ${sorted.length} holes`];
+    const lines = [`MeshReady hole diagnosis v2, ${sorted.length} holes`];
     sorted.forEach((item, index) => {
         const signed = Array.isArray(item.center)
             ? item.center.map((value) => (Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "-")).join(",")
@@ -1358,6 +1358,7 @@ export function holeDiagnosisText(fill) {
             `pieces ${pieces}`,
             `flaps ${num(item.flaps_found)}`,
             `opened ${num(item.opened_bend)} (${word(item.flap_note)})`,
+            `trimmed ${num(item.folded_bend)} (${word(item.fold_note)}, ${num(item.fold_faces)} faces)`,
         ].join(" | "));
     });
     return lines.join("\n");

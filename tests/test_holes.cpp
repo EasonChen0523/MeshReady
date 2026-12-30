@@ -15,6 +15,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1911,6 +1913,110 @@ TriangleSoup add_rim_flap(TriangleSoup soup, const BumpHole& hole, double x, dou
     return soup;
 }
 
+// A lip of faces folded back over the surface along `edges` hole edges
+// from the one nearest (x, y): `degrees` as for add_rim_flap (165 lies
+// nearly flat on the surface outside the hole). Its two ends taper to the
+// rim, so no corner of it is free. Many faces in one piece: no flap.
+TriangleSoup add_rim_lip(TriangleSoup soup, const BumpHole& hole, double x, double y, int edges, double degrees,
+                         double height) {
+    std::map<int, int> next;
+    {
+        std::set<std::pair<int, int>> halfedges;
+        for (const std::array<int, 3>& face : soup.faces) {
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                halfedges.insert({face[corner], face[(corner + 1) % 3]});
+            }
+        }
+        for (const std::pair<int, int>& edge : halfedges) {
+            if (halfedges.count({edge.second, edge.first}) == 0) {
+                next[edge.first] = edge.second;
+            }
+        }
+    }
+    const std::array<int, 3> first = hole_edge_near(soup, hole.hole_x, hole.radius, x, y);
+    std::vector<int> chain{first[0]};
+    for (int step = 0; step < edges; ++step) {
+        chain.push_back(next.at(chain.back()));
+    }
+    const double angle = degrees * 3.14159265358979323846 / 180.0;
+    std::vector<int> lifted(chain.size(), -1);
+    for (std::size_t index = 1; index + 1 < chain.size(); ++index) {
+        const DPoint p = point_of(soup, chain[index]);
+        DPoint into{hole.hole_x - p.x, -p.y, 0};
+        into = DPoint{into.x / norm_of(into), into.y / norm_of(into), 0};
+        lifted[index] = static_cast<int>(soup.vertices.size());
+        soup.vertices.push_back(Vec3{static_cast<float>(p.x + height * into.x * std::cos(angle)),
+                                     static_cast<float>(p.y + height * into.y * std::cos(angle)),
+                                     static_cast<float>(p.z + height * std::sin(angle))});
+    }
+    for (std::size_t index = 0; index + 1 < chain.size(); ++index) {
+        const int a = chain[index];
+        const int b = chain[index + 1];
+        if (lifted[index] >= 0) {
+            soup.faces.push_back({b, a, lifted[index]});
+        }
+        if (lifted[index + 1] >= 0) {
+            soup.faces.push_back({b, lifted[index] >= 0 ? lifted[index] : a, lifted[index + 1]});
+        }
+    }
+    return soup;
+}
+
+// The rim of a flat hole folds back on one side: a lip of faces lies over
+// the surface beside the hole. It is too large to be a flap and has no free
+// corner, so before, the patch met it at a fold of about 165 degrees. Now
+// the faces along the fold go with the hole, the larger hole closes flat,
+// and the report says how many faces went.
+void test_folded_rim_is_trimmed() {
+    BumpHole hole;
+    hole.height = 0;
+    const TriangleSoup base = make_bump_hole(hole);
+    const TriangleSoup soup = add_rim_lip(base, hole, 1.0, 0.0, 6, 165, 0.25);
+    HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+    const RepairReport report = meshready::fill_small_holes(mesh, 128);
+    EXPECT_EQ(report.holes_filled, 1);
+    EXPECT_EQ(report.rim_flaps_removed, 0);
+    EXPECT_EQ(report.rim_folds_removed, 1);
+    EXPECT(report.rim_fold_faces_removed > 10 && report.rim_fold_faces_removed <= 64);
+    EXPECT_EQ(mesh.boundary_loop_count(), 1);
+    EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+    const TriangleSoup after = mesh.to_soup();
+    EXPECT_EQ(static_cast<int>(after.faces.size()),
+              static_cast<int>(soup.faces.size()) - report.rim_spike_faces_removed - report.rim_fold_faces_removed +
+                  report.faces_added);
+    expect_consistent_orientation(after);
+    expect_clean_patch(after, report.faces_added);
+    const double bend = patch_bend_degrees(after, report.faces_added);
+    if (!(bend < 30)) {
+        std::cerr << "flat hole without its folded lip: patch bends " << bend << " degrees\n";
+        ++g_failures;
+    }
+    EXPECT_EQ(static_cast<int>(report.hole_diagnoses.size()), 1);
+    if (report.hole_diagnoses.size() == 1) {
+        const meshready::HoleDiagnosis& info = report.hole_diagnoses[0];
+        EXPECT(info.result == "trimmed");
+        EXPECT(info.fold_note == "used");
+        EXPECT_EQ(info.fold_faces, report.rim_fold_faces_removed);
+        EXPECT(info.folded_bend >= 0 && info.folded_bend < 30);
+    }
+    expect_idempotent(mesh, 128);
+}
+
+// Without a fold nothing is trimmed, and the diagnosis says none was found.
+void test_unfolded_rim_is_not_trimmed() {
+    for (const double degrees : {40.0, 100.0}) {
+        BumpHole hole;
+        hole.height = 0;
+        const TriangleSoup soup = add_rim_lip(make_bump_hole(hole), hole, 1.0, 0.0, 6, degrees, 0.25);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(report.holes_filled, 1);
+        EXPECT_EQ(report.rim_folds_removed, 0);
+        EXPECT_EQ(report.rim_fold_faces_removed, 0);
+        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+    }
+}
+
 // A flap of two faces stands up on the rim of a hole in a flat surface.
 // A rim spike is one face with a free corner, so this was not one, and the
 // patch had to meet it at a sharp bend. Now the flap goes and the hole is
@@ -2098,6 +2204,8 @@ int main() {
     test_flat_hole_keeps_its_lid();
     test_curved_patches_stay_smooth();
     test_rim_flap_is_taken_off();
+    test_folded_rim_is_trimmed();
+    test_unfolded_rim_is_not_trimmed();
     test_rim_flaps_on_curved_surface();
     test_rim_sliver_does_not_block_smooth_patch();
     test_hole_diagnosis_explains_each_hole();
