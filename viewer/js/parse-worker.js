@@ -7,7 +7,7 @@
 // while one is parsing, the main thread terminates this worker and starts
 // a fresh one.
 
-import { diagnoseMesh, parseMesh, problemEdges } from "./parse.js";
+import { addedPatches, diagnoseMesh, parseMesh, problemEdges } from "./parse.js";
 
 // Browsers deliver worker messages through the global onmessage /
 // postMessage. Node's worker_threads (used by scripts/viewer_smoke.mjs)
@@ -46,6 +46,7 @@ setHandler((message) => {
             nonManifoldTruncated: problem.nonManifoldTruncated,
             formatLabel: parsed.formatLabel,
             diagnosis: diagnoseMesh(parsed.positions, parsed.indices, problem),
+            patches: addedPatches(parsed.positions, parsed.indices, parsed.added),
         };
         const transfers = [mesh.positions.buffer, mesh.indices.buffer, mesh.boundary.buffer,
             mesh.nonManifold.buffer];

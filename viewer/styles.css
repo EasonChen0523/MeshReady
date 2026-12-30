@@ -12,6 +12,8 @@
     --added: #c98a1e;
     --boundary: #c8505f;
     --non-manifold: #a85bb5;
+    --floating: #14998a;
+    --marker: #2b6fd6;
     --pass: #3d8a57;
     --warn: #b06f1e;
     --error: #b84a3a;
@@ -33,6 +35,8 @@
         --added: #d9a84a;
         --boundary: #e08a94;
         --non-manifold: #cf9ad9;
+        --floating: #4fd6c2;
+        --marker: #8fc2ff;
         --pass: #8fd0a5;
         --warn: #e3b47c;
         --error: #e8a090;
@@ -669,6 +673,7 @@ details.advanced .hint { display: block; color: var(--muted); font-size: 13.5px;
 .check-icon.icon-boundary, .legend-icon.icon-boundary { color: var(--boundary); }
 .check-icon.icon-non-manifold, .legend-icon.icon-non-manifold { color: var(--non-manifold); }
 .legend-icon.icon-added { color: var(--added); }
+.check-icon.icon-floating, .legend-icon.icon-floating { color: var(--floating); }
 .legend-icon { width: 19px; height: 19px; flex: none; }
 .check-label {
     font-size: 12.5px;
@@ -698,6 +703,27 @@ details.advanced .hint { display: block; color: var(--muted); font-size: 13.5px;
 .ba-after { font-size: 29px; }
 .report-details { margin-top: 4px; }
 .report-details dl { padding: 0; }
+
+/* Floating pieces / filled patches: one row per piece, Show jumps to it. */
+.piece-list { margin-top: 10px; }
+.piece-list table {
+    display: block;
+    max-height: 260px;
+    overflow: auto;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+    margin-top: 6px;
+}
+.piece-list th, .piece-list td {
+    padding: 3px 8px 3px 0;
+    text-align: left;
+    white-space: nowrap;
+}
+.piece-list th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+.piece-list tr.selected td { color: var(--marker); font-weight: 700; }
+.piece-list .piece-show { padding: 2px 10px; font-size: 13px; }
+.verdict-badge { flex-wrap: wrap; }
 
 @media (max-width: 420px) {
     .check-grid { grid-template-columns: 1fr 1fr; gap: 6px; }

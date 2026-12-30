@@ -27,6 +27,7 @@ const display = {
     flat: false,
     showBoundary: true,
     showAdded: true,
+    showFloating: true,
 };
 
 let copying = false;
@@ -133,6 +134,8 @@ const ICON_PATHS = {
     duplicates: '<circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/>',
     // Three faces sharing one edge: non-manifold.
     nonManifold: '<path d="M12 12V3.5M12 12l7.5 6M12 12l-7.5 6"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+    // Triangle squashed onto a line: a degenerate face.
+    degenerate: '<path d="M3.5 17.5l17-11"/><circle cx="3.5" cy="17.5" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="20.5" cy="6.5" r="1.8" fill="currentColor" stroke="none"/>',
     // Box outline: closed shell (check/cross is the big value).
     shell: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
     // Triangle mesh: faces.
@@ -220,10 +223,12 @@ function renderDiagnosis(mesh, filename) {
             "Diagnosis unavailable for this mesh."));
         return;
     }
-    // One boundary loop is the open scan boundary itself; extra loops
-    // are holes. A closed shell has no loops at all.
-    const holes = Math.max(d.boundaryLoops - 1, 0);
-    const problems = holes + d.floatingFragments + d.duplicateVertices + d.nonManifoldEdges;
+    // The outer boundary of each piece (the open scan edge, and the rim of
+    // every floating fragment) is not a hole; the rest are. Older parse
+    // results without d.holes count one open boundary.
+    const holes = Number.isFinite(d.holes) ? d.holes : Math.max(d.boundaryLoops - 1, 0);
+    const degenerate = d.degenerateFaces || 0;
+    const problems = holes + d.floatingFragments + d.duplicateVertices + d.nonManifoldEdges + degenerate;
     if (d.closedShell) {
         verdictEl.appendChild(verdictBadge("Closed shell", "ok",
             "No holes, no floating fragments, no non-manifold edges. Nothing to repair."));
@@ -242,8 +247,10 @@ function renderDiagnosis(mesh, filename) {
         checkCard({
             icon: "holes", label: "Holes", value: fmtCount(holes),
             status: holes > 0 ? "warn" : "ok", iconClass: "icon-boundary",
-            tooltip: `Boundary loops beyond the open scan boundary: ${d.boundaryLoops} loops total. ` +
-                "Small holes are filled by Repair; the outer boundary of each separate piece is kept open.",
+            tooltip: `Boundary loops that are not the outer boundary of a piece: ${d.boundaryLoops} loops total, ` +
+                `${d.outerBoundaries ?? 1} outer. The open rim of a floating fragment counts under Floating, not here. ` +
+                "Small holes are filled by Repair; the outer boundary of each separate piece is kept open. " +
+                "This is an estimate; the step 4 report decides.",
         }),
         checkCard({
             icon: "loops", label: "Boundary loops", value: fmtCount(d.boundaryLoops),
@@ -262,16 +269,26 @@ function renderDiagnosis(mesh, filename) {
         checkCard({
             icon: "floating", label: "Floating", value: fmtCount(d.floatingFragments),
             status: d.floatingFragments > 0 ? "warn" : "ok",
-            tooltip: `${d.components} separate component(s) total. Floating fragments ` +
+            iconClass: "icon-floating",
+            tooltip: `${d.components} separate component(s) total. Every piece except the largest ` +
+                "is drawn teal and listed below with its size and position. Floating fragments " +
                 "(tongue, cheek, scan debris) are removed only if you enable " +
                 "“Remove floating” in Advanced options.",
         }),
         checkCard({
-            icon: "duplicates", label: "Duplicates", value: fmtCount(d.duplicateVertices),
+            icon: "duplicates", label: "Duplicates exact", value: fmtCount(d.duplicateVertices),
             status: d.duplicateVertices > 0 ? "warn" : "ok",
-            tooltip: `Exact duplicate points (${d.duplicateGroups} group(s)). ` +
+            tooltip: `Vertices at exactly the same position (${d.duplicateGroups} group(s)). ` +
                 "PLY seams duplicate points on purpose; weld only via Advanced options. " +
-                "Near-duplicates are counted in the step 4 report.",
+                "Near duplicates (within the weld epsilon) are counted only after Repair, " +
+                "in the step 4 “Duplicates near” card.",
+        }),
+        checkCard({
+            icon: "degenerate", label: "Degenerate", value: fmtCount(degenerate),
+            status: degenerate > 0 ? "warn" : "ok",
+            tooltip: "Faces that use the same vertex twice, so they have no area. " +
+                "Repair drops them when it reads the file; they are left out of every other " +
+                "count here (non-manifold, boundary, floating) and are not drawn.",
         }),
         checkCard({
             icon: "nonManifold", label: "Non-manifold", value: fmtCount(d.nonManifoldEdges),
@@ -291,10 +308,158 @@ function renderDiagnosis(mesh, filename) {
             icon: "faces", label: "Faces · Vertices",
             value: `${fmtCount(d.faces)} · ${fmtCount(d.vertices)}`,
             status: "info", wide: true,
-            tooltip: `${d.faces} triangles, ${d.vertices} vertices.`,
+            tooltip: `${d.faces} triangles in the file` +
+                (degenerate > 0 ? ` (${d.faces - degenerate} after dropping ${degenerate} degenerate)` : "") +
+                `, ${d.vertices} vertices.`,
         }),
     );
     diagnosisBody.appendChild(grid);
+    if (Array.isArray(d.fragments) && d.fragments.length > 0) {
+        diagnosisBody.appendChild(pieceList({
+            title: "Floating pieces",
+            pieces: d.fragments,
+            total: d.floatingFragments,
+            truncated: d.fragmentsTruncated,
+            showRim: true,
+            tooltip: "Every separate piece except the largest, largest first. Size is the " +
+                "bounding box in the file's units (millimetres for most intraoral scans). " +
+                "Show zooms both views to the piece and outlines it in blue.",
+        }));
+    }
+}
+
+// Lengths in the file's units: three significant digits, no exponent for
+// the sizes a dental scan has.
+function fmtLength(value) {
+    if (!Number.isFinite(value)) {
+        return "—";
+    }
+    const magnitude = Math.abs(value);
+    if (magnitude !== 0 && magnitude < 0.001) {
+        return value.toExponential(1);
+    }
+    return Number(value.toPrecision(3)).toString();
+}
+
+let selectedPieceRow = null;
+
+// Zoom both views to one listed piece and outline it. A tiny piece is
+// framed with some of the surrounding scan, so you can see where it sits.
+function focusPiece(piece, row, label) {
+    beforeView.resize();
+    afterView.resize();
+    const model = unionBounds();
+    const modelSize = model ? model.getSize(new THREE.Vector3()).length() : 1;
+    const center = new THREE.Vector3(...piece.center);
+    const pieceRadius = Math.hypot(...piece.size) * 0.5;
+    const radius = Math.max(pieceRadius * 1.8, modelSize * 0.03, 1e-3);
+    const fov = (beforeView.camera.fov * Math.PI) / 180;
+    const distance = (radius / Math.sin(fov / 2)) * 1.2;
+    const direction = beforeView.camera.position.clone()
+        .sub(beforeView.controls.target).normalize();
+    const position = center.clone().add(direction.multiplyScalar(distance));
+    for (const view of [beforeView, afterView]) {
+        view.camera.near = Math.max(distance / 400, 1e-4);
+        view.camera.far = Math.max(distance * 100, modelSize * 4);
+        view.place(position, center);
+        view.setMarker(piece.min, piece.max, modelSize * 0.01);
+    }
+    if (selectedPieceRow) {
+        selectedPieceRow.classList.remove("selected");
+    }
+    selectedPieceRow = row || null;
+    if (selectedPieceRow) {
+        selectedPieceRow.classList.add("selected");
+    }
+    requestRender();
+    setStatus(`Showing ${label}: ${fmtCount(piece.faces)} face(s), ` +
+        `${piece.size.map(fmtLength).join(" × ")} in file units. Press Fit to see the whole mesh again.`);
+}
+
+function clearMarkers() {
+    beforeView.setMarker(null);
+    afterView.setMarker(null);
+    if (selectedPieceRow) {
+        selectedPieceRow.classList.remove("selected");
+        selectedPieceRow = null;
+    }
+}
+
+// A collapsible table of pieces (floating fragments, filled patches) with
+// a Show button per row that jumps to it.
+function pieceList({ title, pieces, total, truncated, showRim, tooltip, itemLabel = "piece" }) {
+    const details = document.createElement("details");
+    details.className = "advanced piece-list";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `${title} (${fmtCount(total)})`;
+    if (tooltip) {
+        summary.title = tooltip;
+    }
+    details.appendChild(summary);
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    const columns = ["#", "Faces"];
+    if (showRim) {
+        columns.push("Rim edges");
+    }
+    columns.push("Size", "Centre (x, y, z)", "");
+    for (const name of columns) {
+        const th = document.createElement("th");
+        th.textContent = name;
+        head.appendChild(th);
+    }
+    table.appendChild(head);
+    pieces.forEach((piece, index) => {
+        const row = document.createElement("tr");
+        const cells = [String(index + 1), fmtCount(piece.faces)];
+        if (showRim) {
+            cells.push(fmtCount(piece.boundaryEdges));
+        }
+        cells.push(piece.size.map(fmtLength).join(" × "),
+            piece.center.map((value) => Number(value.toFixed(2)).toString()).join(", "));
+        for (const text of cells) {
+            const td = document.createElement("td");
+            td.textContent = text;
+            row.appendChild(td);
+        }
+        const action = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "piece-show";
+        button.textContent = "Show";
+        button.addEventListener("click", () => focusPiece(piece, row, `${itemLabel} ${index + 1}`));
+        action.appendChild(button);
+        row.appendChild(action);
+        table.appendChild(row);
+    });
+    details.appendChild(table);
+    if (truncated) {
+        const note = document.createElement("p");
+        note.className = "meta";
+        note.textContent = `Listing the ${pieces.length} largest of ${fmtCount(total)}; all are drawn.`;
+        details.appendChild(note);
+    }
+    return details;
+}
+
+function renderPatches(mesh) {
+    const body = document.querySelector("#patch-body");
+    body.replaceChildren();
+    const info = mesh && mesh.patches;
+    if (!info || info.count === 0) {
+        return;
+    }
+    body.appendChild(pieceList({
+        title: "Filled patches",
+        pieces: info.patches,
+        total: info.count,
+        truncated: info.truncated,
+        showRim: false,
+        itemLabel: "patch",
+        tooltip: "Faces added by hole filling (amber, with amber dots at their corners), " +
+            "grouped per filled hole, largest first. Show zooms both views to the patch.",
+    }));
 }
 
 // Before/after wipe: the After pane is stacked over Before and clipped
@@ -327,6 +492,8 @@ function clearResult() {
     document.querySelector("#result-empty").hidden = false;
     document.querySelector("#after-meta").textContent = "";
     reportBody.replaceChildren();
+    document.querySelector("#patch-body").replaceChildren();
+    clearMarkers();
     refreshHint();
 }
 
@@ -336,6 +503,7 @@ function showMesh(slot, mesh, filename) {
         positions: mesh.positions,
         indices: mesh.indices,
         added: mesh.added,
+        floating: mesh.diagnosis ? mesh.diagnosis.fragmentMask : null,
         boundary: mesh.boundary,
         nonManifold: mesh.nonManifold,
     });
@@ -439,6 +607,7 @@ async function loadMeshFile(slot, file) {
             setStatus(`Loaded ${name}. Diagnosis is in step 2; press Repair when ready.`);
         } else {
             setCompareVisible(true);
+            renderPatches(parsed);
             setStatus(`Loaded ${name} as the After mesh. Drag the slider to compare.`);
         }
         fit();
@@ -564,10 +733,26 @@ function renderChecklist(data) {
     // With an epsilon too large for the mesh, near duplicates are ordinary
     // neighbors and not a problem that is left.
     const nearIsReliable = epsilonCheck(data) !== "too_large";
-    const remaining = holesOf(after) + Math.max((after.components || 1) - 1, 0) +
-        (duplicateCount(after, "exact_duplicate_vertices") || 0) +
-        (nearIsReliable ? duplicateCount(after, "near_duplicate_vertices") || 0 : 0) +
-        (after.non_manifold_edges || 0);
+    // What is left, by kind, so a "Partly repaired" badge says why (for
+    // example floating fragments left on purpose while holes are all filled).
+    const left = [
+        [holesOf(after), "hole", "holes"],
+        [Math.max((after.components || 1) - 1, 0), "floating piece", "floating pieces"],
+        [duplicateCount(after, "exact_duplicate_vertices") || 0, "exact duplicate", "exact duplicates"],
+        [nearIsReliable ? duplicateCount(after, "near_duplicate_vertices") || 0 : 0,
+            "near duplicate", "near duplicates"],
+        [after.non_manifold_edges || 0, "non-manifold edge", "non-manifold edges"],
+    ].filter(([count]) => count > 0);
+    const remaining = left.reduce((sum, [count]) => sum + count, 0);
+    const leftText = left
+        .map(([count, one, many]) => `${fmtCount(count)} ${count === 1 ? one : many}`)
+        .join(", ");
+    // Degenerate faces dropped when the file was read. The report count
+    // also includes faces a weld collapsed, which it reports on its own.
+    const welded = data.repairs && typeof data.repairs.weld_duplicate_points === "object"
+        ? data.repairs.weld_duplicate_points : null;
+    const degenerateDropped = Math.max((Number(data.degenerate_faces_skipped) || 0) -
+        (welded && Number.isFinite(welded.faces_removed) ? welded.faces_removed : 0), 0);
     const badgeRow = document.createElement("p");
     badgeRow.className = "verdict";
     if (closed) {
@@ -576,7 +761,7 @@ function renderChecklist(data) {
         badgeRow.appendChild(verdictBadge("Repaired", "ok",
             "All counted problems are gone. The open scan boundary stays open on purpose."));
     } else {
-        badgeRow.appendChild(verdictBadge("Partly repaired", "warn",
+        badgeRow.appendChild(verdictBadge(`Partly repaired · left: ${leftText}`, "warn",
             "Some problems remain (amber/red cards). Advanced options in step 3 " +
             "cover floating fragments, duplicates, and non-manifold edges."));
     }
@@ -645,9 +830,18 @@ function renderChecklist(data) {
             status: closed ? "ok" : "info", tooltip: closedTooltip,
         }),
         checkCard({
+            icon: "degenerate", label: "Degenerate removed",
+            value: fmtCount(degenerateDropped), status: "info",
+            tooltip: "Faces in the file that use the same vertex twice (no area). " +
+                "They are dropped when the file is read, before any repair.",
+        }),
+        checkCard({
             icon: "faces", label: "Faces",
-            value: ba(before.faces, after.faces), status: "info",
-            tooltip: "Triangle count, before -> after. Hole filling adds faces (amber).",
+            value: ba(before.faces + degenerateDropped, after.faces), status: "info",
+            tooltip: "Triangle count, before -> after. Before is the file's count, the same " +
+                "number step 2 shows" + (degenerateDropped > 0
+                ? `; ${fmtCount(degenerateDropped)} degenerate face(s) of it were dropped on read`
+                : "") + ". Hole filling adds faces (amber).",
         }),
         checkCard({
             icon: "vertices", label: "Vertices",
@@ -923,7 +1117,12 @@ document.querySelector("#added").addEventListener("change", (event) => {
     display.showAdded = event.target.checked;
     applyDisplay();
 });
+document.querySelector("#floating").addEventListener("change", (event) => {
+    display.showFloating = event.target.checked;
+    applyDisplay();
+});
 document.querySelector("#fit").addEventListener("click", () => {
+    clearMarkers();
     if (fit()) {
         setStatus("Framed both views.");
     }
@@ -1304,6 +1503,7 @@ async function runRepair() {
         }
         if (result.mesh) {
             showMesh("after", result.mesh, repairDownload.outputName);
+            renderPatches(result.mesh);
             setCompareVisible(true);
             fit();
         }

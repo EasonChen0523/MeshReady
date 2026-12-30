@@ -754,6 +754,50 @@ function parseStlBinary(bytes) {
 // segments the WebAssembly repair returns.
 export const MAX_PROBLEM_EDGE_SEGMENTS = 200000;
 
+// A face that uses the same vertex index twice has no area. The C++
+// loader skips such faces (HalfedgeMesh::from_soup), so the viewer keeps
+// them out of every count and draws them nowhere; diagnoseMesh reports how
+// many there were.
+export function isDegenerateAt(indices, base) {
+    const a = indices[base];
+    const b = indices[base + 1];
+    const c = indices[base + 2];
+    return a === b || b === c || c === a;
+}
+
+// Most floating pieces / filled patches listed by name. Larger counts are
+// still drawn and counted; the list keeps the largest ones.
+export const MAX_LISTED_PIECES = 500;
+
+// Bounding box, size and centre of a set of faces, for the piece lists.
+function pieceBox(positions, indices, faces) {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const face of faces) {
+        for (let corner = 0; corner < 3; corner += 1) {
+            const vertex = indices[face * 3 + corner];
+            for (let axis = 0; axis < 3; axis += 1) {
+                const value = positions[vertex * 3 + axis];
+                if (value < min[axis]) min[axis] = value;
+                if (value > max[axis]) max[axis] = value;
+            }
+        }
+    }
+    return {
+        min,
+        max,
+        size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+        center: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2],
+    };
+}
+
+function byFacesThenSize(a, b) {
+    if (a.faces !== b.faces) {
+        return b.faces - a.faces;
+    }
+    return Math.hypot(...b.size) - Math.hypot(...a.size);
+}
+
 // Problem edges for coloring: boundary/open edges (exactly one triangle,
 // drawn red) and non-manifold edges (three or more triangles, or two
 // triangles using the edge in the same direction, drawn pink/magenta).
@@ -787,6 +831,12 @@ export function problemEdges(positions, indices) {
         edges.set(key, count * 4 + mask);
     };
     for (let index = 0; index < indices.length; index += 3) {
+        // A face that uses one vertex twice is dropped by the C++ loader
+        // (degenerate_faces_skipped), so it must not count here either;
+        // otherwise its doubled edge reads as non-manifold.
+        if (isDegenerateAt(indices, index)) {
+            continue;
+        }
         touch(indices[index], indices[index + 1]);
         touch(indices[index + 1], indices[index + 2]);
         touch(indices[index + 2], indices[index]);
@@ -846,14 +896,38 @@ export function boundaryEdges(positions, indices) {
 // an unwelded scan shows; STL input is already exact-welded by the parser,
 // so it normally reports zero.
 //
+// Degenerate faces (a vertex index used twice) are counted on their own
+// and left out of everything else, as the C++ loader drops them.
+//
 // boundaryLoops counts connected components of the boundary-edge graph.
 // For a clean open surface each component is one loop; at a pinched vertex
 // two loops can share a vertex and count as one component, so this is a
 // lower bound there. components counts face-connected components (faces
 // sharing a vertex), so floating fragments show up as components - 1.
+//
+// holes is boundaryLoops minus one outer boundary for every component that
+// has a boundary at all, so the open rim of a floating fragment counts as
+// floating, not as a hole. This follows the usual outcome of the C++ rule
+// (the largest boundary of each piece is its outer boundary); the C++ rule
+// also weighs the opening's area, so the step-4 report stays authoritative.
+//
+// fragments lists every component except the largest (by face count, the
+// one "Remove floating" keeps), largest first, with its face count,
+// boundary edges and bounding box; fragmentMask marks their faces so the
+// view can colour them.
 export function diagnoseMesh(positions, indices, problem) {
     const vertexCount = positions.length / 3;
     const faceCount = indices.length / 3;
+
+    const degenerate = new Uint8Array(faceCount);
+    let degenerateFaces = 0;
+    for (let face = 0; face < faceCount; face += 1) {
+        if (isDegenerateAt(indices, face * 3)) {
+            degenerate[face] = 1;
+            degenerateFaces += 1;
+        }
+    }
+    const validFaces = faceCount - degenerateFaces;
 
     // Exact duplicate vertices: group by exact position. Float32 values
     // stringify losslessly enough for grouping (same bits, same string;
@@ -891,6 +965,9 @@ export function diagnoseMesh(positions, indices, problem) {
     };
     const firstFaceAtVertex = new Int32Array(vertexCount).fill(-1);
     for (let face = 0; face < faceCount; face += 1) {
+        if (degenerate[face]) {
+            continue;
+        }
         for (let corner = 0; corner < 3; corner += 1) {
             const vertex = indices[face * 3 + corner];
             if (vertex < 0 || vertex >= vertexCount) {
@@ -907,12 +984,30 @@ export function diagnoseMesh(positions, indices, problem) {
             }
         }
     }
-    let components = 0;
+    // Component ids in order of first face, so ties keep the earliest
+    // piece as the largest, like remove_small_components.
+    const componentOfRoot = new Map();
+    const componentOfFace = new Int32Array(faceCount).fill(-1);
+    const componentFaces = [];
     for (let face = 0; face < faceCount; face += 1) {
-        if (find(face) === face) {
-            components += 1;
+        if (degenerate[face]) {
+            continue;
         }
+        const root = find(face);
+        let component = componentOfRoot.get(root);
+        if (component === undefined) {
+            component = componentFaces.length;
+            componentOfRoot.set(root, component);
+            componentFaces.push([]);
+        }
+        componentOfFace[face] = component;
+        componentFaces[component].push(face);
     }
+    const components = componentFaces.length;
+    const componentOfVertex = (vertex) => {
+        const face = firstFaceAtVertex[vertex];
+        return face < 0 ? -1 : componentOfFace[face];
+    };
 
     // Boundary loops: connected components of the boundary-edge graph.
     // Boundary segments are endpoint coordinates, not indices, so rebuild
@@ -927,30 +1022,41 @@ export function diagnoseMesh(positions, indices, problem) {
         const key = low * vertexCount + high;
         edgeUse.set(key, (edgeUse.get(key) || 0) + 1);
     };
-    for (let index = 0; index < indices.length; index += 3) {
+    for (let face = 0; face < faceCount; face += 1) {
+        if (degenerate[face]) {
+            continue;
+        }
+        const index = face * 3;
         touch(indices[index], indices[index + 1]);
         touch(indices[index + 1], indices[index + 2]);
         touch(indices[index + 2], indices[index]);
     }
     const boundaryNeighbours = new Map();
+    const boundaryEdgesOfComponent = new Int32Array(components);
     for (const [key, count] of edgeUse) {
         if (count !== 1) {
             continue;
         }
         const low = Math.floor(key / vertexCount);
         const high = key % vertexCount;
+        const component = componentOfVertex(low);
+        if (component >= 0) {
+            boundaryEdgesOfComponent[component] += 1;
+        }
         if (!boundaryNeighbours.has(low)) boundaryNeighbours.set(low, []);
         if (!boundaryNeighbours.has(high)) boundaryNeighbours.set(high, []);
         boundaryNeighbours.get(low).push(high);
         boundaryNeighbours.get(high).push(low);
     }
     let boundaryLoops = 0;
+    const componentsWithBoundary = new Set();
     const seen = new Set();
     for (const start of boundaryNeighbours.keys()) {
         if (seen.has(start)) {
             continue;
         }
         boundaryLoops += 1;
+        componentsWithBoundary.add(componentOfVertex(start));
         const stack = [start];
         seen.add(start);
         while (stack.length > 0) {
@@ -963,18 +1069,110 @@ export function diagnoseMesh(positions, indices, problem) {
             }
         }
     }
+    const outerBoundaries = componentsWithBoundary.size;
+
+    let largest = -1;
+    for (let component = 0; component < components; component += 1) {
+        if (largest < 0 || componentFaces[component].length > componentFaces[largest].length) {
+            largest = component;
+        }
+    }
+    const fragmentMask = new Uint8Array(faceCount);
+    const fragments = [];
+    for (let component = 0; component < components; component += 1) {
+        if (component === largest) {
+            continue;
+        }
+        for (const face of componentFaces[component]) {
+            fragmentMask[face] = 1;
+        }
+        fragments.push({
+            faces: componentFaces[component].length,
+            boundaryEdges: boundaryEdgesOfComponent[component],
+            ...pieceBox(positions, indices, componentFaces[component]),
+        });
+    }
+    fragments.sort(byFacesThenSize);
 
     return {
         vertices: vertexCount,
         faces: faceCount,
+        validFaces,
+        degenerateFaces,
         boundaryLoops,
+        outerBoundaries,
+        holes: Math.max(boundaryLoops - outerBoundaries, 0),
         boundaryEdges: problem ? problem.boundaryCount : 0,
         nonManifoldEdges: problem ? problem.nonManifoldCount : 0,
         components,
         floatingFragments: Math.max(components - 1, 0),
+        fragments: fragments.slice(0, MAX_LISTED_PIECES),
+        fragmentsTruncated: fragments.length > MAX_LISTED_PIECES,
+        fragmentMask,
         duplicateGroups,
         duplicateVertices,
-        closedShell: faceCount > 0 && boundaryLoops === 0 &&
+        closedShell: validFaces > 0 && boundaryLoops === 0 &&
             (!problem || problem.nonManifoldCount === 0),
+    };
+}
+
+// Patches added by hole filling: the faces whose PLY added flag is set,
+// grouped into pieces that share a vertex, largest first, so the viewer
+// can list each filled hole and jump to it.
+export function addedPatches(positions, indices, added) {
+    if (!added) {
+        return { patches: [], count: 0, truncated: false };
+    }
+    const faceCount = indices.length / 3;
+    const vertexCount = positions.length / 3;
+    const parent = new Int32Array(faceCount);
+    for (let face = 0; face < faceCount; face += 1) {
+        parent[face] = face;
+    }
+    const find = (face) => {
+        while (parent[face] !== face) {
+            parent[face] = parent[parent[face]];
+            face = parent[face];
+        }
+        return face;
+    };
+    const firstAddedAtVertex = new Int32Array(vertexCount).fill(-1);
+    for (let face = 0; face < faceCount; face += 1) {
+        if (!added[face]) {
+            continue;
+        }
+        for (let corner = 0; corner < 3; corner += 1) {
+            const vertex = indices[face * 3 + corner];
+            if (firstAddedAtVertex[vertex] < 0) {
+                firstAddedAtVertex[vertex] = face;
+            } else {
+                const a = find(face);
+                const b = find(firstAddedAtVertex[vertex]);
+                if (a !== b) {
+                    parent[a] = b;
+                }
+            }
+        }
+    }
+    const groups = new Map();
+    for (let face = 0; face < faceCount; face += 1) {
+        if (!added[face]) {
+            continue;
+        }
+        const root = find(face);
+        if (!groups.has(root)) {
+            groups.set(root, []);
+        }
+        groups.get(root).push(face);
+    }
+    const patches = [];
+    for (const faces of groups.values()) {
+        patches.push({ faces: faces.length, ...pieceBox(positions, indices, faces) });
+    }
+    patches.sort(byFacesThenSize);
+    return {
+        patches: patches.slice(0, MAX_LISTED_PIECES),
+        count: patches.length,
+        truncated: patches.length > MAX_LISTED_PIECES,
     };
 }

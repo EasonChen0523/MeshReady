@@ -61,6 +61,7 @@
         <span class="legend" title="Boundary / open edges: used by exactly one triangle"><svg class="legend-icon icon-boundary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M3 18L9 6l5 8 7-9"/></svg> Boundary</span>
         <span class="legend" title="Non-manifold edges: shared by three or more triangles, or two in the same direction"><svg class="legend-icon icon-non-manifold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 12V3M12 12l8 7M12 12l-8 7"/></svg> Non-manifold</span>
         <span class="legend" title="Faces added by hole filling"><svg class="legend-icon icon-added" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 4l9 16H3z"/></svg> Added</span>
+        <span class="legend" title="Floating pieces: every separate component except the largest, with dots so tiny pieces stay visible"><svg class="legend-icon icon-floating" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M3 18L9 7l6 11z"/><path d="M17 5l4 6.5h-8z"/></svg> Floating</span>
       </div>
       <div class="stage-tools">
         <button id="fit" type="button" title="Frame the whole mesh">Fit</button>
@@ -115,6 +116,7 @@
           <label title="One normal per face"><input id="flat" type="checkbox"> Flat shading</label>
           <label title="Problem edges: boundary/open edges are used by exactly one triangle; non-manifold edges are shared by three or more triangles (or two in the same direction). Drawn segments are capped at 200,000 per kind; counts stay exact."><input id="boundary" type="checkbox" checked> Problem edges</label>
           <label title="Faces whose PLY added property is non-zero"><input id="added" type="checkbox" checked> Highlight added faces</label>
+          <label title="Every separate piece except the largest, drawn teal with dots"><input id="floating" type="checkbox" checked> Highlight floating pieces</label>
           <span id="added-hint" class="hint"></span>
           <div class="advanced-group">Compare manually</div>
           <label class="file">Load an “after” mesh
@@ -153,6 +155,7 @@
           </details>
         </div>
         <div id="report-body"></div>
+        <div id="patch-body"></div>
       </section>
     </aside>
   </main>
