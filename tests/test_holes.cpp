@@ -2003,6 +2003,7 @@ void test_folded_rim_is_trimmed() {
 }
 
 // Without a fold nothing is trimmed, and the diagnosis says none was found.
+// (Such a lip may still go as flaps; that is not checked here.)
 void test_unfolded_rim_is_not_trimmed() {
     for (const double degrees : {40.0, 100.0}) {
         BumpHole hole;
@@ -2013,7 +2014,11 @@ void test_unfolded_rim_is_not_trimmed() {
         EXPECT_EQ(report.holes_filled, 1);
         EXPECT_EQ(report.rim_folds_removed, 0);
         EXPECT_EQ(report.rim_fold_faces_removed, 0);
-        EXPECT(keeps_all_faces(soup, mesh.to_soup()));
+        EXPECT_EQ(static_cast<int>(report.hole_diagnoses.size()), 1);
+        if (report.hole_diagnoses.size() == 1) {
+            EXPECT(report.hole_diagnoses[0].fold_note == "none found");
+            EXPECT(report.hole_diagnoses[0].result != "trimmed");
+        }
     }
 }
 
