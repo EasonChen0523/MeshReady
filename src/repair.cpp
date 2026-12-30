@@ -329,6 +329,269 @@ std::vector<std::array<int, 3>> triangulate_loop(const PreparedLoop& loop) {
     return triangles;
 }
 
+// --- Second attempt for twisted loops ---------------------------------------
+//
+// The program above rejects every triangle that faces away from the loop's
+// average normal (Newell). On a noisy or curved rim the loop can fold over
+// itself when seen along that one direction, and then no triangulation passes
+// the check, though the hole is easy to close in 3D. When the strict program
+// and the fan both fail, the loop is triangulated again without the average
+// normal: Liepa's original order, smallest worst dihedral angle first, then
+// smallest area. Facing is then judged locally, against the neighbors, and
+// the result is only used if it passes check_relaxed_patch().
+
+struct RelaxedCost {
+    double angle = std::numeric_limits<double>::infinity();
+    double area = std::numeric_limits<double>::infinity();
+};
+
+bool relaxed_less(const RelaxedCost& left, const RelaxedCost& right) {
+    constexpr double kAngleTie = 1e-9;
+    if (left.angle < right.angle - kAngleTie) {
+        return true;
+    }
+    if (right.angle < left.angle - kAngleTie) {
+        return false;
+    }
+    return left.area < right.area;
+}
+
+DVec3 triangle_normal(const PreparedLoop& loop, int a, int b, int c) {
+    const DVec3& p0 = loop.points[static_cast<std::size_t>(a)];
+    const DVec3& p1 = loop.points[static_cast<std::size_t>(b)];
+    const DVec3& p2 = loop.points[static_cast<std::size_t>(c)];
+    return cross(sub(p1, p0), sub(p2, p0));
+}
+
+std::vector<std::array<int, 3>> triangulate_loop_relaxed(const PreparedLoop& loop) {
+    const int count = static_cast<int>(loop.ids.size());
+    if (count < 4 || count > kMaxBoundaryEdges) {
+        return {};
+    }
+    const auto at = [count](int i, int j) {
+        return static_cast<std::size_t>(i) * static_cast<std::size_t>(count) + static_cast<std::size_t>(j);
+    };
+    std::vector<RelaxedCost> cost(static_cast<std::size_t>(count) * static_cast<std::size_t>(count));
+    std::vector<int> choice(cost.size(), -1);
+    for (int index = 0; index + 1 < count; ++index) {
+        cost[at(index, index + 1)] = RelaxedCost{0, 0};
+    }
+    for (int span = 2; span < count; ++span) {
+        for (int i = 0; i + span < count; ++i) {
+            const int j = i + span;
+            RelaxedCost best;
+            int best_k = -1;
+            for (int k = i + 1; k < j; ++k) {
+                const RelaxedCost& left = cost[at(i, k)];
+                const RelaxedCost& right = cost[at(k, j)];
+                if (!std::isfinite(left.angle) || !std::isfinite(right.angle)) {
+                    continue;
+                }
+                const DVec3 normal = triangle_normal(loop, i, k, j);
+                const double area = 0.5 * length(normal);
+                if (!(area > 1e-14)) {
+                    continue;
+                }
+                if (diagonal_exists(loop, i, k) || diagonal_exists(loop, k, j) ||
+                    diagonal_exists(loop, i, j)) {
+                    continue;
+                }
+                double worst = std::max(left.angle, right.angle);
+                const auto neighbor = [&](int from, int to) {
+                    if (to == from + 1) {
+                        return loop.edge_normals[static_cast<std::size_t>(from)];
+                    }
+                    return triangle_normal(loop, from, choice[at(from, to)], to);
+                };
+                worst = std::max(worst, dihedral_angle(normal, neighbor(i, k)));
+                worst = std::max(worst, dihedral_angle(normal, neighbor(k, j)));
+                if (i == 0 && j == count - 1) {
+                    worst = std::max(worst, dihedral_angle(
+                                                normal, loop.edge_normals[static_cast<std::size_t>(count - 1)]));
+                }
+                const RelaxedCost total{worst, left.area + right.area + area};
+                if (relaxed_less(total, best)) {
+                    best = total;
+                    best_k = k;
+                }
+            }
+            cost[at(i, j)] = best;
+            choice[at(i, j)] = best_k;
+        }
+    }
+    if (!std::isfinite(cost[at(0, count - 1)].angle)) {
+        return {};
+    }
+    std::vector<std::array<int, 3>> triangles;
+    std::vector<std::pair<int, int>> stack{{0, count - 1}};
+    while (!stack.empty()) {
+        const std::pair<int, int> range = stack.back();
+        stack.pop_back();
+        if (range.second <= range.first + 1) {
+            continue;
+        }
+        const int k = choice[at(range.first, range.second)];
+        if (k <= range.first || k >= range.second) {
+            return {};
+        }
+        triangles.push_back({range.first, k, range.second});
+        stack.push_back({range.first, k});
+        stack.push_back({k, range.second});
+    }
+    if (static_cast<int>(triangles.size()) != count - 2) {
+        return {};
+    }
+    return triangles;  // polygon positions, not vertex ids
+}
+
+// Segment p-q crosses the inside of triangle a-b-c (not just its border).
+bool segment_crosses_triangle(const DVec3& p, const DVec3& q, const DVec3& a, const DVec3& b,
+                              const DVec3& c) {
+    const DVec3 e1 = sub(b, a);
+    const DVec3 e2 = sub(c, a);
+    const DVec3 direction = sub(q, p);
+    const DVec3 h = cross(direction, e2);
+    const double det = dot(e1, h);
+    const double scale = length(e1) * length(e2) * length(direction);
+    if (!(std::abs(det) > 1e-12 * scale)) {
+        return false;  // parallel or degenerate; folds are caught by the angle check
+    }
+    const DVec3 s = sub(p, a);
+    const double u = dot(s, h) / det;
+    const DVec3 qv = cross(s, e1);
+    const double v = dot(direction, qv) / det;
+    const double t = dot(e2, qv) / det;
+    constexpr double kInside = 1e-9;
+    return u > kInside && v > kInside && u + v < 1 - kInside && t > kInside && t < 1 - kInside;
+}
+
+// Two triangles cross each other. Corners they share are not a crossing.
+bool triangles_cross(const std::array<int, 3>& first, const std::array<DVec3, 3>& p,
+                     const std::array<int, 3>& second, const std::array<DVec3, 3>& q) {
+    int shared = 0;
+    for (const int a : first) {
+        for (const int b : second) {
+            shared += a == b ? 1 : 0;
+        }
+    }
+    if (shared >= 2) {
+        return false;  // edge neighbors: only a fold can overlap, checked by angle
+    }
+    for (int edge = 0; edge < 3; ++edge) {
+        const int from = first[static_cast<std::size_t>(edge)];
+        const int to = first[static_cast<std::size_t>((edge + 1) % 3)];
+        const bool touches = std::find(second.begin(), second.end(), from) != second.end() ||
+                             std::find(second.begin(), second.end(), to) != second.end();
+        if (!touches && segment_crosses_triangle(p[static_cast<std::size_t>(edge)],
+                                                 p[static_cast<std::size_t>((edge + 1) % 3)], q[0], q[1],
+                                                 q[2])) {
+            return true;
+        }
+    }
+    for (int edge = 0; edge < 3; ++edge) {
+        const int from = second[static_cast<std::size_t>(edge)];
+        const int to = second[static_cast<std::size_t>((edge + 1) % 3)];
+        const bool touches = std::find(first.begin(), first.end(), from) != first.end() ||
+                             std::find(first.begin(), first.end(), to) != first.end();
+        if (!touches && segment_crosses_triangle(q[static_cast<std::size_t>(edge)],
+                                                 q[static_cast<std::size_t>((edge + 1) % 3)], p[0], p[1],
+                                                 p[2])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A relaxed patch is used only when no triangle folds back over a neighbor
+// (normals more than 135 degrees apart, the rim spike limit) and no triangle
+// crosses another patch triangle or a face of the mesh. `removed` lists the
+// rim spikes that will be deleted with this patch; they are ignored.
+bool check_relaxed_patch(const PreparedLoop& loop, const std::vector<std::array<int, 3>>& patch,
+                         const TriangleSoup& soup, const std::vector<int>& removed) {
+    const int count = static_cast<int>(loop.ids.size());
+    constexpr double kFold = 3.0 * kPi / 4.0;
+    std::vector<DVec3> normals;
+    normals.reserve(patch.size());
+    std::unordered_map<std::uint64_t, std::vector<std::size_t>> by_edge;
+    for (std::size_t index = 0; index < patch.size(); ++index) {
+        const std::array<int, 3>& t = patch[index];
+        normals.push_back(triangle_normal(loop, t[0], t[1], t[2]));
+        for (int corner = 0; corner < 3; ++corner) {
+            const int a = t[static_cast<std::size_t>(corner)];
+            const int b = t[static_cast<std::size_t>((corner + 1) % 3)];
+            by_edge[undirected_edge_key(a, b)].push_back(index);
+            const bool side = b == (a + 1) % count || a == (b + 1) % count;
+            if (side) {
+                const int low = (b == (a + 1) % count) ? a : b;
+                if (dihedral_angle(normals.back(), loop.edge_normals[static_cast<std::size_t>(low)]) > kFold) {
+                    return false;
+                }
+            }
+        }
+    }
+    for (const auto& entry : by_edge) {
+        if (entry.second.size() == 2 &&
+            dihedral_angle(normals[entry.second[0]], normals[entry.second[1]]) > kFold) {
+            return false;
+        }
+    }
+
+    // Crossings. Corners are compared by vertex id so that patch and mesh
+    // triangles sharing a rim vertex are recognized.
+    const auto corners = [&](const std::array<int, 3>& t) {
+        return std::array<int, 3>{loop.ids[static_cast<std::size_t>(t[0])], loop.ids[static_cast<std::size_t>(t[1])],
+                                  loop.ids[static_cast<std::size_t>(t[2])]};
+    };
+    const auto points = [&](const std::array<int, 3>& t) {
+        return std::array<DVec3, 3>{loop.points[static_cast<std::size_t>(t[0])],
+                                    loop.points[static_cast<std::size_t>(t[1])],
+                                    loop.points[static_cast<std::size_t>(t[2])]};
+    };
+    for (std::size_t first = 0; first < patch.size(); ++first) {
+        for (std::size_t second = first + 1; second < patch.size(); ++second) {
+            if (triangles_cross(corners(patch[first]), points(patch[first]), corners(patch[second]),
+                                points(patch[second]))) {
+                return false;
+            }
+        }
+    }
+    DVec3 low{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+              std::numeric_limits<double>::infinity()};
+    DVec3 high{-low.x, -low.y, -low.z};
+    for (const DVec3& point : loop.points) {
+        low = DVec3{std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+        high = DVec3{std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
+    }
+    const double pad = 1e-9 * std::max({1.0, high.x - low.x, high.y - low.y, high.z - low.z});
+    for (int face = 0; face < static_cast<int>(soup.faces.size()); ++face) {
+        if (std::find(removed.begin(), removed.end(), face) != removed.end()) {
+            continue;
+        }
+        const std::array<int, 3>& ids = soup.faces[static_cast<std::size_t>(face)];
+        std::array<DVec3, 3> q;
+        DVec3 face_low = low;
+        DVec3 face_high = high;
+        for (int corner = 0; corner < 3; ++corner) {
+            q[static_cast<std::size_t>(corner)] =
+                to_dvec(soup.vertices[static_cast<std::size_t>(ids[static_cast<std::size_t>(corner)])]);
+        }
+        face_low = DVec3{std::min({q[0].x, q[1].x, q[2].x}), std::min({q[0].y, q[1].y, q[2].y}),
+                         std::min({q[0].z, q[1].z, q[2].z})};
+        face_high = DVec3{std::max({q[0].x, q[1].x, q[2].x}), std::max({q[0].y, q[1].y, q[2].y}),
+                          std::max({q[0].z, q[1].z, q[2].z})};
+        if (face_high.x < low.x - pad || face_low.x > high.x + pad || face_high.y < low.y - pad ||
+            face_low.y > high.y + pad || face_high.z < low.z - pad || face_low.z > high.z + pad) {
+            continue;
+        }
+        for (const std::array<int, 3>& t : patch) {
+            if (triangles_cross(corners(t), points(t), ids, q)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int largest_loop_index(const std::vector<HalfedgeMesh::BoundaryLoop>& loops) {
     int largest = 0;
     for (int index = 1; index < static_cast<int>(loops.size()); ++index) {
@@ -1541,6 +1804,18 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
         PreparedLoop prepared = prepare_loop(loop, positions);
         prepared.existing_edges = &mesh_edges;
         patch.triangles = triangulate_loop(prepared);
+        if (patch.triangles.empty()) {
+            // The loop folds over itself along its average normal. Try again
+            // without that normal, and keep the result only if it is clean.
+            const std::vector<std::array<int, 3>> relaxed = triangulate_loop_relaxed(prepared);
+            if (!relaxed.empty() && check_relaxed_patch(prepared, relaxed, soup, patch.spike_faces)) {
+                for (const std::array<int, 3>& t : relaxed) {
+                    patch.triangles.push_back({prepared.ids[static_cast<std::size_t>(t[0])],
+                                               prepared.ids[static_cast<std::size_t>(t[1])],
+                                               prepared.ids[static_cast<std::size_t>(t[2])]});
+                }
+            }
+        }
         if (patch.triangles.empty()) {
             reason = "cannot triangulate boundary";
             continue;

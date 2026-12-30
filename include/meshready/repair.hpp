@@ -188,6 +188,10 @@ inline constexpr int kMaxBoundaryEdges = 512;
 // Each filled loop is reversed to match the winding of the neighboring faces
 // and triangulated with a Liepa 2003 style minimum-area / dihedral-weighted
 // dynamic program. A fan is used when that program cannot cover the polygon.
+// When both fail, the loop folds over itself along its average normal; it is
+// triangulated again by smallest worst dihedral angle, then area, and that
+// patch is used only if no triangle folds back over a neighbor by more than
+// 135 degrees and no triangle passes through another or through the mesh.
 //
 // TODO(repair): Liepa 2003 also refines new triangles to the surrounding edge
 // length and fairs only the new interior vertices. This pass does neither, so
