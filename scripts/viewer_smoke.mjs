@@ -317,6 +317,26 @@ function diagnose(mesh) {
     const clean = diagnose(joinMeshes(main));
     assert(clean.fragments.length === 0 && clean.fragmentMask.every((value) => value === 0) && clean.holes === 1,
         "clean mesh lists fragments");
+    // The one open hole is listed with its edges and box; fragment rims are not.
+    assert(d.openHoles.length === 1 && !d.openHolesTruncated, `open holes ${d.openHoles.length}`);
+    const [hole] = d.openHoles;
+    assert(hole.edges === 4, `open hole edges ${hole.edges}`);
+    assert(hole.min[0] === 1 && hole.min[1] === 1 && hole.max[0] === 2 && hole.max[1] === 2,
+        `open hole box ${hole.min} ${hole.max}`);
+    assert(hole.center[0] === 1.5 && hole.center[1] === 1.5 && hole.size[2] === 0, `open hole centre ${hole.center}`);
+}
+
+// 2b. Open holes: every loop but each piece's outer boundary, most edges
+// first, with the bounding box of its corners.
+{
+    // A 1-cell hole (4 edges) and a 2x1-cell hole (6 edges) in an 8x8 grid.
+    const d = diagnose(grid(8, [[1, 1], [4, 4], [5, 4]]));
+    assert(d.holes === 2 && d.openHoles.length === 2, `open holes ${d.holes}/${d.openHoles.length}`);
+    assert(d.openHoles[0].edges === 6 && d.openHoles[1].edges === 4,
+        `open hole order ${d.openHoles.map((hole) => hole.edges)}`);
+    assert(d.openHoles[0].center[0] === 5 && d.openHoles[0].center[1] === 4.5,
+        `wide hole centre ${d.openHoles[0].center}`);
+    assert(diagnose(grid(3)).openHoles.length === 0, "a plain grid lists open holes");
 }
 
 // 3. Filled patches: added faces grouped per filled hole, largest first.
@@ -370,7 +390,8 @@ function diagnose(mesh) {
 for (const marker of ['id="floating"', 'id="patch-body"', "legend-icon icon-floating"]) {
     assert(indexHtml.includes(marker), `index.html missing ${marker}`);
 }
-for (const marker of ["Degenerate removed", "Floating pieces", "Filled patches", "focusPiece",
+for (const marker of ["Degenerate removed", "Floating pieces", "Filled patches", "Holes left open",
+        "renderOpenHoles", "focusPiece",
         "setMarker", "fragmentMask", "renderPatches", "left: ${leftText}"]) {
     assert(mainJs.includes(marker), `main.js missing ${marker}`);
 }

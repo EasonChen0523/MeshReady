@@ -372,7 +372,10 @@ function focusPiece(piece, row, label) {
         selectedPieceRow.classList.add("selected");
     }
     requestRender();
-    setStatus(`Showing ${label}: ${fmtCount(piece.faces)} face(s), ` +
+    const count = Number.isFinite(piece.faces)
+        ? `${fmtCount(piece.faces)} face(s)`
+        : `${fmtCount(piece.edges)} boundary edge(s)`;
+    setStatus(`Showing ${label}: ${count}, ` +
         `${piece.size.map(fmtLength).join(" × ")} in file units. Press Fit to see the whole mesh again.`);
 }
 
@@ -460,6 +463,107 @@ function renderPatches(mesh) {
         tooltip: "Faces added by hole filling (amber, with amber dots at their corners), " +
             "grouped per filled hole, largest first. Show zooms both views to the patch.",
     }));
+}
+
+// Reasons from the report for loops left open, by edge count. Outer
+// boundaries are left out: they are kept on purpose and are not holes.
+function openHoleReasons(reportData) {
+    const fill = reportData && reportData.repairs && reportData.repairs.fill_small_holes;
+    if (!fill || typeof fill !== "object" || !Array.isArray(fill.skipped)) {
+        return null;
+    }
+    const reasons = new Map();
+    for (const item of fill.skipped) {
+        if (!item || item.reason === "boundary is the outer boundary of an open surface") {
+            continue;
+        }
+        if (!reasons.has(item.edge_count)) {
+            reasons.set(item.edge_count, []);
+        }
+        reasons.get(item.edge_count).push(String(item.reason));
+    }
+    return reasons;
+}
+
+// Holes still open in a mesh, with the reason the report gives for each,
+// and a Show button per row. Edge counts are matched to the report; when
+// two holes have the same count, their reasons are handed out in order.
+function openHoleList(diagnosis, reportData) {
+    const holes = diagnosis && Array.isArray(diagnosis.openHoles) ? diagnosis.openHoles : [];
+    if (holes.length === 0) {
+        return null;
+    }
+    const reasons = openHoleReasons(reportData);
+    const details = document.createElement("details");
+    details.className = "advanced piece-list";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `Holes left open (${fmtCount(diagnosis.holes)})`;
+    summary.title = "Loops that are not the outer boundary of their piece, most edges first. " +
+        "Edges is the number of boundary edges; Reason is what the repair report says. " +
+        "Show zooms both views to the hole and outlines it in blue. Turn on Problem edges " +
+        "to see its red edge points.";
+    details.appendChild(summary);
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    const columns = ["#", "Edges"];
+    if (reasons) {
+        columns.push("Reason");
+    }
+    columns.push("Size", "Centre (x, y, z)", "");
+    for (const name of columns) {
+        const th = document.createElement("th");
+        th.textContent = name;
+        head.appendChild(th);
+    }
+    table.appendChild(head);
+    holes.forEach((hole, index) => {
+        const row = document.createElement("tr");
+        const cells = [String(index + 1), fmtCount(hole.edges)];
+        if (reasons) {
+            const left = reasons.get(hole.edges);
+            cells.push(left && left.length > 0 ? left.shift() : "—");
+        }
+        cells.push(hole.size.map(fmtLength).join(" × "),
+            hole.center.map((value) => Number(value.toFixed(2)).toString()).join(", "));
+        for (const text of cells) {
+            const td = document.createElement("td");
+            td.textContent = text;
+            row.appendChild(td);
+        }
+        const action = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "piece-show";
+        button.textContent = "Show";
+        button.addEventListener("click", () => focusPiece(hole, row, `hole ${index + 1}`));
+        action.appendChild(button);
+        row.appendChild(action);
+        table.appendChild(row);
+    });
+    details.appendChild(table);
+    if (diagnosis.openHolesTruncated) {
+        const note = document.createElement("p");
+        note.className = "meta";
+        note.textContent = `Listing the ${holes.length} largest of ${fmtCount(diagnosis.holes)}.`;
+        details.appendChild(note);
+    }
+    return details;
+}
+
+function renderOpenHoles(mesh, reportJson) {
+    let reportData = null;
+    if (reportJson) {
+        try {
+            reportData = JSON.parse(reportJson);
+        } catch (error) {
+            reportData = null;
+        }
+    }
+    const list = openHoleList(mesh && mesh.diagnosis, reportData);
+    if (list) {
+        document.querySelector("#patch-body").appendChild(list);
+    }
 }
 
 // Before/after wipe: the After pane is stacked over Before and clipped
@@ -608,6 +712,7 @@ async function loadMeshFile(slot, file) {
         } else {
             setCompareVisible(true);
             renderPatches(parsed);
+            renderOpenHoles(parsed, null);
             setStatus(`Loaded ${name} as the After mesh. Drag the slider to compare.`);
         }
         fit();
@@ -1504,6 +1609,7 @@ async function runRepair() {
         if (result.mesh) {
             showMesh("after", result.mesh, repairDownload.outputName);
             renderPatches(result.mesh);
+            renderOpenHoles(result.mesh, result.reportJson);
             setCompareVisible(true);
             fit();
         }
