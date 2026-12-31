@@ -656,16 +656,18 @@ function edgeStripList(reportData) {
 }
 
 // Before/after wipe: the After pane is stacked over Before and clipped
-// from the left by the slider, so dragging reveals After on the right.
+// from the right by the slider, so dragging right reveals more After
+// (slider at Before = all Before, at After = all After).
 // Both canvases are the same size and the cameras are linked, so the two
 // meshes line up exactly.
 function applyCompare() {
     const value = Number(compareSlider.value);
-    afterPane.style.clipPath = `inset(0 0 0 ${value}%)`;
+    afterPane.style.clipPath = `inset(0 ${100 - value}% 0 0)`;
     requestRender();
 }
 
 function setCompareVisible(visible) {
+    document.querySelector("#stage").classList.toggle("compare-on", visible);
     afterPane.hidden = !visible;
     compareEl.hidden = !visible;
     if (visible) {
