@@ -1711,12 +1711,25 @@ bool find_rim_flaps(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, cons
 // other, folded back.
 constexpr double kRimFoldCosine = -0.86602540378443864676;  // cos(150 degrees)
 constexpr int kMaxFoldFaces = 64;
+constexpr int kFoldRings = 2;
 
-// The hole with `faces` taken off too, in `out`. False when that does not
-// leave one simple loop, or the loop would touch another loop.
-bool open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std::vector<int>& faces,
-               const std::unordered_set<int>& gone, const TriangleSoup& soup, const FacesAtVertex& at,
-               const std::vector<int>& vertex_loop, HalfedgeMesh::BoundaryLoop& out) {
+// Why a set of faces taken off with a hole does not leave one simple loop.
+enum class Opening {
+    kOne,         // one simple loop, in `out`
+    kPinched,     // the boundary passes a vertex twice: the set meets the
+                  // rest only at a corner there
+    kIsland,      // more than one loop: old faces left inside the set
+    kOtherLoop,   // the loop would touch another hole or the outer edge
+    kBroken,      // no face owns an edge, a normal is zero, under 3 edges
+};
+
+// The hole with `faces` taken off too, in `out`. For kPinched and kIsland,
+// `trouble` gets the vertices where the boundary goes wrong: the pinch, or
+// every vertex of the loops besides the hole's own.
+Opening open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std::vector<int>& faces,
+                  const std::unordered_set<int>& gone, const TriangleSoup& soup, const FacesAtVertex& at,
+                  const std::vector<int>& vertex_loop, HalfedgeMesh::BoundaryLoop& out, std::vector<int>& trouble) {
+    trouble.clear();
     std::unordered_map<int, int> hole;
     const std::size_t count = loop.vertices.size();
     for (std::size_t index = 0; index < count; ++index) {
@@ -1748,11 +1761,14 @@ bool open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std
     }
     for (const std::pair<int, int>& edge : added) {
         if (!hole.emplace(edge.first, edge.second).second) {
-            return false;
+            trouble.push_back(edge.first);
         }
     }
+    if (!trouble.empty()) {
+        return Opening::kPinched;
+    }
     if (hole.size() < 3) {
-        return false;
+        return Opening::kBroken;
     }
     std::unordered_set<int> removed(gone.begin(), gone.end());
     removed.insert(faces.begin(), faces.end());
@@ -1764,24 +1780,35 @@ bool open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std
         }
     }
     out = HalfedgeMesh::BoundaryLoop{};
+    std::unordered_set<int> visited;
     int vertex = start;
     for (std::size_t step = 0; step < hole.size(); ++step) {
         const auto next = hole.find(vertex);
-        if (next == hole.end() || (step > 0 && vertex == start)) {
-            return false;
+        if (next == hole.end()) {
+            return Opening::kBroken;
         }
+        if (step > 0 && vertex == start) {
+            for (const std::pair<const int, int>& edge : hole) {
+                if (visited.count(edge.first) == 0) {
+                    trouble.push_back(edge.first);
+                }
+            }
+            std::sort(trouble.begin(), trouble.end());
+            return Opening::kIsland;
+        }
+        visited.insert(vertex);
         const int owner_loop = vertex_loop[static_cast<std::size_t>(vertex)];
         if (owner_loop >= 0 && owner_loop != loop_index) {
-            return false;
+            return Opening::kOtherLoop;
         }
         const int owner = owner_of(soup, at, removed, vertex, next->second);
         if (owner < 0) {
-            return false;
+            return Opening::kBroken;
         }
         DVec3 normal = soup_normal(soup, owner);
         const double size = length(normal);
         if (!(size > 0)) {
-            return false;
+            return Opening::kBroken;
         }
         normal = scale(normal, 1.0 / size);
         out.vertices.push_back(vertex);
@@ -1790,7 +1817,44 @@ bool open_loop(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, const std
                                     to_dvec(soup.vertices[static_cast<std::size_t>(vertex)])));
         vertex = next->second;
     }
-    return vertex == start;
+    return vertex == start ? Opening::kOne : Opening::kBroken;
+}
+
+// Takes a set of faces off with a hole so that one simple loop is left:
+// where the boundary pinches at a corner, or old faces are left inside as
+// an island, the old faces at those vertices go too, and again, until one
+// loop is left or the set has more than kMaxFoldFaces faces. `faces` grows;
+// `note` says what stopped it.
+Opening close_up(const HalfedgeMesh::BoundaryLoop& loop, int loop_index, std::vector<int>& faces,
+                 const std::unordered_set<int>& gone, const TriangleSoup& soup, const FacesAtVertex& at,
+                 const std::vector<int>& vertex_loop, HalfedgeMesh::BoundaryLoop& out, const char*& note) {
+    std::unordered_set<int> in_set(faces.begin(), faces.end());
+    std::vector<int> trouble;
+    note = "";
+    for (;;) {
+        const Opening result = open_loop(loop, loop_index, faces, gone, soup, at, vertex_loop, out, trouble);
+        if (result != Opening::kPinched && result != Opening::kIsland) {
+            note = result == Opening::kOtherLoop ? "touches another loop" : result == Opening::kBroken ? "no simple loop" : "";
+            return result;
+        }
+        bool grew = false;
+        for (const int vertex : trouble) {
+            at.each(vertex, [&](int face) {
+                if (gone.count(face) == 0 && in_set.insert(face).second) {
+                    faces.push_back(face);
+                    grew = true;
+                }
+            });
+        }
+        if (static_cast<int>(faces.size()) > kMaxFoldFaces) {
+            note = result == Opening::kPinched ? "pinched, too many faces" : "island, too many faces";
+            return result;
+        }
+        if (!grew) {
+            note = result == Opening::kPinched ? "pinched" : "island";
+            return result;
+        }
+    }
 }
 
 // Face sets to try taking off with a hole whose rim folds back: the faces
@@ -1813,15 +1877,19 @@ std::vector<std::vector<int>> fold_candidates(const HalfedgeMesh::BoundaryLoop& 
             }
         });
     }
-    const std::size_t first = ring.size();
-    for (std::size_t index = 0; index < first; ++index) {
-        for (const int vertex : soup.faces[static_cast<std::size_t>(ring[index])]) {
-            at.each(vertex, [&](int face) {
-                if (gone.count(face) == 0 && in_ring.insert(face).second) {
-                    ring.push_back(face);
-                }
-            });
+    std::size_t begin = 0;
+    for (int rings = 1; rings < kFoldRings; ++rings) {
+        const std::size_t end = ring.size();
+        for (std::size_t index = begin; index < end; ++index) {
+            for (const int vertex : soup.faces[static_cast<std::size_t>(ring[index])]) {
+                at.each(vertex, [&](int face) {
+                    if (gone.count(face) == 0 && in_ring.insert(face).second) {
+                        ring.push_back(face);
+                    }
+                });
+            }
         }
+        begin = end;
     }
     // Edge neighbors of a face, within the two rings.
     const auto neighbors = [&](int face, std::vector<int>& out) {
@@ -1878,7 +1946,7 @@ std::vector<std::vector<int>> fold_candidates(const HalfedgeMesh::BoundaryLoop& 
     too_many = static_cast<int>(core.size()) > kMaxFoldFaces;
     std::vector<int> current = core;
     std::unordered_set<int> in_current(core.begin(), core.end());
-    for (int layer = 0; layer < 3; ++layer) {
+    for (int layer = 0; layer < 6; ++layer) {
         if (static_cast<int>(current.size()) > kMaxFoldFaces) {
             break;
         }
@@ -3449,11 +3517,13 @@ RepairReport fill_small_holes(HalfedgeMesh& mesh, int max_boundary_edges,
             }
             const double baseline = plan_bend_of_lid;
             bool tried = false;
-            for (const std::vector<int>& faces : candidates) {
+            for (const std::vector<int>& candidate : candidates) {
+                std::vector<int> faces = candidate;
                 HalfedgeMesh::BoundaryLoop opened_loop;
-                if (!open_loop(loop, index, faces, gone, soup, faces_at, vertex_loop, opened_loop)) {
+                const char* why = "";
+                if (close_up(loop, index, faces, gone, soup, faces_at, vertex_loop, opened_loop, why) != Opening::kOne) {
                     if (!tried) {
-                        info.fold_note = "no simple loop";
+                        info.fold_note = why;
                     }
                     continue;
                 }

@@ -94,12 +94,13 @@ The report counts `rim_flaps_removed` and `rim_flap_faces_removed`, apart from `
 Around some holes the old surface itself folds back over a wider area: a layer of the scan lies nearly flat on the surface beside the hole, or creases sharply along it. That is no small flap; it runs on into the surface, and any patch meets it at the same sharp fold. Here the faces along the fold go with the hole:
 
 1. Old faces within two rings of the rim are checked. A face folds back when its normal and that of an edge neighbor in those rings are more than 150 degrees apart (slivers under 5% height left out).
-2. Starting from folded faces on the rim itself, folded faces joined by edges make the first set; that set grown by one and by two layers of faces, still within the two rings, are the next two. A set over 64 faces is not tried.
-3. Each set is taken off with the hole when that leaves one simple loop that touches no other loop and stays within the hole size limit, and the larger hole is patched as usual.
+2. Starting from folded faces on the rim itself, folded faces joined by edges make the first set; that set grown by one to five layers of faces, still within the two rings, are the next ones. A set over 64 faces is not tried.
+3. Taking a set off with the hole can leave a boundary that passes one vertex twice (the set meets the rest only at a corner there) or more than one loop (old faces left inside the set as an island). Then the old faces at those vertices go too, and again, until one simple loop is left or the set has more than 64 faces.
+4. The set is used when that loop touches no other loop and stays within the hole size limit; the larger hole is patched as usual.
 
 The trimmed patch replaces the one chosen before (lid, smooth, membrane or without flaps) only when it passes the clean check and its sharpest bend is at least 10 degrees lower than the lid's and lower than the patch chosen so far. Otherwise nothing is taken off. Faces at a fold of 150 degrees or less are never taken off this way.
 
-The report counts `rim_folds_removed` (holes trimmed) and `rim_fold_faces_removed`. In `hole_diagnosis`, `fold_faces`, `folded_bend` and `fold_note` (`none found`, `used`, `not 10 degrees better`, `not clean`, `cannot triangulate`, `no simple loop`, `loop over the limit`, `too many faces`, `not tried`) say what was tried, and `result` is `trimmed` when it was used.
+The report counts `rim_folds_removed` (holes trimmed) and `rim_fold_faces_removed`. In `hole_diagnosis`, `fold_faces`, `folded_bend` and `fold_note` (`none found`, `used`, `not 10 degrees better`, `not clean`, `cannot triangulate`, `pinched` or `island` (step 3 found nothing more to take off), `pinched, too many faces` or `island, too many faces` (step 3 passed 64 faces), `touches another loop`, `no simple loop` (the boundary breaks off some other way), `loop over the limit`, `too many faces`, `not tried`) say what was tried, and `result` is `trimmed` when it was used.
 
 ## Slivers
 
