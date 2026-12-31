@@ -2022,6 +2022,95 @@ void test_unfolded_rim_is_not_trimmed() {
     }
 }
 
+// A flat sheet with a pleat: along x = 0 it folds back for `width`, then
+// forward again `gap` higher, so three layers lie on each other there,
+// with folds of nearly 180 degrees. A round hole of `radius` around
+// (hole_x, 0.1) is cut in the sheet before it is folded. 32 x 32 cells of
+// 0.25, inner vertices moved by up to a fifth of a cell.
+TriangleSoup make_pleat_hole(double width, double gap, double hole_x, double radius, std::uint64_t seed) {
+    constexpr int kCells = 32;
+    constexpr double kCell = 0.25;
+    constexpr double kHalf = kCells * kCell / 2;
+    TriangleSoup soup;
+    std::vector<std::pair<double, double>> plane;
+    for (int j = 0; j <= kCells; ++j) {
+        for (int i = 0; i <= kCells; ++i) {
+            const bool inner = i > 0 && i < kCells && j > 0 && j < kCells;
+            const double u = -kHalf + i * kCell + (inner ? 0.2 * kCell * hashed_unit(seed, i, j, 0) : 0.0);
+            const double v = -kHalf + j * kCell + (inner ? 0.2 * kCell * hashed_unit(seed, i, j, 1) : 0.0);
+            double x = u;
+            double z = 0;
+            if (u >= width) {
+                x = u - 2 * width;
+                z = gap;
+            } else if (u >= 0) {
+                x = -u;
+                z = gap * u / width;
+            }
+            plane.push_back({-kHalf + i * kCell, -kHalf + j * kCell});
+            soup.vertices.push_back(Vec3{static_cast<float>(x), static_cast<float>(v), static_cast<float>(z)});
+        }
+    }
+    const auto index_of = [](int i, int j) { return j * (kCells + 1) + i; };
+    for (int j = 0; j < kCells; ++j) {
+        for (int i = 0; i < kCells; ++i) {
+            const int a = index_of(i, j);
+            const int b = index_of(i + 1, j);
+            const int c = index_of(i + 1, j + 1);
+            const int d = index_of(i, j + 1);
+            const std::array<std::array<int, 3>, 2> cell =
+                (i + j) % 2 != 0 ? std::array<std::array<int, 3>, 2>{{{a, b, c}, {a, c, d}}}
+                                 : std::array<std::array<int, 3>, 2>{{{a, b, d}, {b, c, d}}};
+            for (const std::array<int, 3>& face : cell) {
+                double cu = 0;
+                double cv = 0;
+                for (const int vertex : face) {
+                    cu += plane[static_cast<std::size_t>(vertex)].first / 3;
+                    cv += plane[static_cast<std::size_t>(vertex)].second / 3;
+                }
+                if (std::hypot(cu - hole_x, cv - 0.1) >= radius) {
+                    soup.faces.push_back(face);
+                }
+            }
+        }
+    }
+    return soup;
+}
+
+// A hole beside a pleat. The faces along the folds touch the rim only at a
+// corner here, so taking them off pinched the boundary there and nothing
+// was trimmed: the lid bent 180 degrees. Now the faces at the pinch go too,
+// one loop is left, and the patch bends far less.
+void test_pinched_fold_is_closed_up() {
+    for (std::uint64_t seed = 0; seed < 4; ++seed) {
+        const TriangleSoup soup = make_pleat_hole(0.5, 0.1, -0.75, 0.9, seed);
+        HalfedgeMesh mesh = HalfedgeMesh::from_soup(soup, false);
+        const RepairReport report = meshready::fill_small_holes(mesh, 128);
+        EXPECT_EQ(report.holes_filled, 1);
+        EXPECT_EQ(report.rim_folds_removed, 1);
+        EXPECT(report.rim_fold_faces_removed > 0 && report.rim_fold_faces_removed <= 64);
+        EXPECT_EQ(mesh.boundary_loop_count(), 1);
+        EXPECT_EQ(mesh.non_manifold_edge_count(), 0);
+        const TriangleSoup after = mesh.to_soup();
+        EXPECT_EQ(static_cast<int>(after.faces.size()),
+                  static_cast<int>(soup.faces.size()) - report.rim_spike_faces_removed -
+                      report.rim_flap_faces_removed - report.rim_fold_faces_removed + report.faces_added);
+        expect_consistent_orientation(after);
+        expect_clean_patch(after, report.faces_added);
+        const double bend = patch_bend_degrees(after, report.faces_added);
+        if (!(bend <= 135)) {
+            std::cerr << "pleat seed " << seed << ": trimmed patch bends " << bend << " degrees\n";
+            ++g_failures;
+        }
+        EXPECT_EQ(static_cast<int>(report.hole_diagnoses.size()), 1);
+        if (report.hole_diagnoses.size() == 1) {
+            EXPECT(report.hole_diagnoses[0].result == "trimmed");
+            EXPECT(report.hole_diagnoses[0].fold_note == "used");
+            EXPECT(report.hole_diagnoses[0].lid_bend > 170);
+        }
+    }
+}
+
 // A flap of two faces stands up on the rim of a hole in a flat surface.
 // A rim spike is one face with a free corner, so this was not one, and the
 // patch had to meet it at a sharp bend. Now the flap goes and the hole is
@@ -2211,6 +2300,7 @@ int main() {
     test_rim_flap_is_taken_off();
     test_folded_rim_is_trimmed();
     test_unfolded_rim_is_not_trimmed();
+    test_pinched_fold_is_closed_up();
     test_rim_flaps_on_curved_surface();
     test_rim_sliver_does_not_block_smooth_patch();
     test_hole_diagnosis_explains_each_hole();
