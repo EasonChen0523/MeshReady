@@ -478,7 +478,8 @@ main {
     font-weight: 650;
     pointer-events: none;
 }
-.pane-tag-after { left: auto; right: 12px; }
+.pane-tag-after { left: 12px; right: auto; }
+.stage.compare-on #before-tag { left: auto; right: 12px; }
 .stage-legend {
     position: absolute;
     left: 12px;
